@@ -429,5 +429,5 @@ Where these differ from the task text above, these are what the code does.
 
 - The whole-overlap match is weighted by loudness, so two recordings can still be grouped when quiet audio in one is replaced by different audio in the other, or when a mute is shorter than about 2 s and so need not fill any of the seconds checked. Both WAVs are kept either way.
 - A source ffmpeg cannot decode fails the run until it is removed.
-- Nothing has been run on Windows or Linux.
+- On Windows and Linux only the automated tests have run; no real recordings.
 - Gaps in audio timestamps shorter than about 0.1 s are not filled; later audio can sit up to about 0.09 s early. A lower threshold (`min_hard_comp=0.01`) was tried and withdrawn: on real recordings it cut or padded samples wherever timestamps jittered, so two copies of one recording no longer matched each other.
