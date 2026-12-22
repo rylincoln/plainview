@@ -60,6 +60,7 @@ Tests are integration tests, one file per module in `crates/core/tests/`, with s
 - **No network access** in the core.
 - **External programs get an argument list**, never a shell string.
 - **One source's decoded audio in memory at a time.**
-- **The name "Plainview"** appears only in crate names, the binary name, `crates/app/tauri.conf.json` (product name, window title, identifier), `README.md` and the `LICENSE` notice (it may still change before first release). Keep it out of code and messages.
+- **The name "Plainview"** appears only in crate names, the binary name, `crates/app/tauri.conf.json` (product name, window title, identifier) and `README.md` (it may still change before first release). Keep it out of code and messages.
+- Licence: Apache-2.0, the stock text with no copyright line; add none to `LICENSE` or as file headers.
 - Conventional commit messages (`feat:`, `fix:`, `test:`, `docs:`, `chore:`).
 - pnpm only, with the exact `packageManager` pin; any Node HTTP server script is prefixed with `cross-env NODE_OPTIONS=--max-http-header-size=65536`.
