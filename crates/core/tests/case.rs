@@ -229,6 +229,30 @@ fn wav_round_trip() {
 }
 
 #[test]
+fn wav_range_is_the_requested_slice() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clip.wav");
+    let samples: Vec<i16> = (0..20_000).collect();
+    wav::write(&path, &samples).unwrap();
+    assert_eq!(wav::sample_count(&path).unwrap(), samples.len());
+
+    let range = |start, len| wav::read_range(&path, start, len).unwrap();
+    assert_eq!(range(0, 20_000), samples);
+    assert_eq!(range(0, 3), samples[..3]);
+    assert_eq!(range(12_345, 6_000), samples[12_345..18_345]);
+    // Clamped at the end of the file.
+    assert_eq!(range(19_990, 100), samples[19_990..]);
+    assert_eq!(range(5, usize::MAX), samples[5..]);
+    assert!(range(20_000, 1).is_empty());
+    assert!(range(usize::MAX, 1).is_empty());
+    assert!(range(7, 0).is_empty());
+
+    let missing = dir.path().join("missing.wav");
+    let result = wav::read_range(&missing, 0, 1);
+    assert!(matches!(result, Err(Error::Io { path, .. }) if path == missing));
+}
+
+#[test]
 fn wav_wrong_format_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("stereo.wav");
@@ -247,6 +271,7 @@ fn wav_wrong_format_rejected() {
     let message = assert_bad_case(wav::read(&path));
     assert!(message.contains("stereo.wav"), "{message}");
     assert!(message.contains("44100 Hz, 2 channel"), "{message}");
+    assert_bad_case(wav::read_range(&path, 0, 1));
 
     let garbage = dir.path().join("garbage.wav");
     fs::write(&garbage, "not a wave file at all").unwrap();

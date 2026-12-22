@@ -166,8 +166,8 @@ pub fn solve(inputs: &[SyncInput]) -> Vec<Placement> {
 /// covers it, so that the lead's audio can stand for every member's. One that
 /// covers the lead without being covered by it becomes the new lead.
 ///
-/// `same(a_id, b_id, lag_hops)` returns the waveform correlation of two
-/// sources, as [`crate::correlate::same_audio`]. `loudness(id)` returns a
+/// `same(a_id, b_id, lag_hops)` returns how alike two sources are throughout
+/// their overlap, as [`crate::correlate::same_audio_overall`]. `loudness(id)` returns a
 /// source's loudness strip. `duration(id)` returns the length of its audio, not
 /// of its video, in seconds of local time. None is called for sources without
 /// audio, which get a track each.

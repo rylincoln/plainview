@@ -1,8 +1,8 @@
 mod common;
 
 use common::{scene, stretched, view};
-use plainview_core::correlate::{pair_lag, same_audio, window_lags};
-use plainview_core::{HOP, SR};
+use plainview_core::correlate::{pair_lag, same_audio, same_audio_overall, window_lags, Recording};
+use plainview_core::{Error, HOP, SR};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 
@@ -68,7 +68,8 @@ fn window_lags_steady() {
 
 #[test]
 fn window_lags_follow_clock_drift() {
-    // The second clock gains 3 hops on the first in every 60 000-hop window.
+    // The second clock runs slow: it falls 3 hops behind the first in every
+    // 60 000-hop window, so the lag grows.
     let s = scene(1, 240_000);
     let b = stretched(&s[1_000..], 1.000_05);
     let windows = window_lags(&s, &b, 1_000);
@@ -124,6 +125,118 @@ fn same_audio_too_short_is_zero() {
     assert_eq!(same_audio(&x, &x, 5_000), 0.0);
     assert_eq!(same_audio(&x, &x, -5_000), 0.0);
     assert_eq!(same_audio(&[], &[], 0), 0.0);
+}
+
+/// [`same_audio_overall`] of two recordings that are in memory.
+fn overall(a: &[i16], b: &[i16], lag_hops: i64) -> f64 {
+    let read_a = |start: usize, len: usize| Ok(a[start..start + len].to_vec());
+    let read_b = |start: usize, len: usize| Ok(b[start..start + len].to_vec());
+    let recording = |len, read| Recording { len, read };
+    same_audio_overall(
+        &recording(a.len(), &read_a),
+        &recording(b.len(), &read_b),
+        lag_hops,
+    )
+    .unwrap()
+}
+
+/// `x` with silence from `from_s` to `to_s`.
+fn muted(x: &[i16], from_s: usize, to_s: usize) -> Vec<i16> {
+    let mut out = x.to_vec();
+    out[from_s * SR as usize..to_s * SR as usize].fill(0);
+    out
+}
+
+/// A recorder's idle noise: seeded values of -1, 0 and 1.
+fn idle(seed: u64, samples: usize) -> Vec<i16> {
+    let mut rng = StdRng::seed_from_u64(seed);
+    (0..samples).map(|_| rng.random_range(-1..=1)).collect()
+}
+
+#[test]
+fn overall_same_for_identical_recordings() {
+    let x = noise_audio(1, 1_200 * SR as usize);
+    let score = overall(&x, &x, 0);
+    assert!(score > 0.99, "score = {score}");
+    // A lag either way, and an end that fills no whole chunk.
+    let x = &x[..130 * SR as usize];
+    let later = &x[700 * HOP..];
+    for (a, b, lag) in [(x, later, 700), (later, x, -700)] {
+        let score = overall(a, b, lag);
+        assert!(score > 0.99, "lag {lag}: score = {score}");
+    }
+}
+
+#[test]
+fn overall_same_despite_a_lag_that_is_slightly_off() {
+    // Lags are whole hops, so the first and last samples may have no partner.
+    let x = noise_audio(1, 61 * SR as usize);
+    for (a, b) in [(&x[..], &x[90..]), (&x[90..], &x[..])] {
+        let score = overall(a, b, 0);
+        assert!(score > 0.98, "score = {score}");
+    }
+}
+
+#[test]
+fn overall_differs_when_one_is_muted_later_on() {
+    let x = noise_audio(1, 1_200 * SR as usize);
+    let cut = muted(&x, 650, 1_200);
+    // What the single window cannot see.
+    assert!(same_audio(&x, &cut, 0) > 0.99);
+    assert_eq!(overall(&x, &cut, 0), 0.0);
+    assert_eq!(overall(&cut, &x, 0), 0.0);
+}
+
+#[test]
+fn overall_differs_when_only_the_last_seconds_do() {
+    let x = noise_audio(1, 65 * SR as usize);
+    assert_eq!(overall(&x, &muted(&x, 60, 65), 0), 0.0);
+}
+
+#[test]
+fn a_shared_idle_pattern_is_not_the_same_audio() {
+    let pattern = idle(9, 700 * SR as usize);
+    let with_tail = |seed| [pattern.clone(), noise_audio(seed, 60 * SR as usize)].concat();
+    let (a, b) = (with_tail(2), with_tail(3));
+    assert_eq!(same_audio(&a, &b, 0), 0.0);
+    let score = overall(&a, &b, 0);
+    assert!(score < 0.9, "score = {score}");
+    // Nothing but the pattern proves nothing.
+    assert_eq!(overall(&pattern, &pattern, 0), 0.0);
+}
+
+#[test]
+fn overall_ignores_stretches_silent_in_both() {
+    let x = muted(&noise_audio(1, 300 * SR as usize), 60, 200);
+    let mut y = x.clone();
+    // Each has idle noise of its own in the silence.
+    let gap = 60 * SR as usize..200 * SR as usize;
+    y[gap.clone()].copy_from_slice(&idle(4, gap.len()));
+    let score = overall(&x, &y, 0);
+    assert!(score > 0.99, "score = {score}");
+}
+
+#[test]
+fn overall_too_short_is_zero() {
+    let x = noise_audio(1, SR as usize / 2);
+    for lag in [0, 5_000, -5_000] {
+        assert_eq!(overall(&x, &x, lag), 0.0);
+    }
+    assert_eq!(overall(&[], &[], 0), 0.0);
+}
+
+#[test]
+fn overall_reports_a_failed_read() {
+    let x = noise_audio(1, 60 * SR as usize);
+    let good = |start: usize, len: usize| Ok(x[start..start + len].to_vec());
+    let bad = |_, _| Err(Error::BadCase("unreadable".to_string()));
+    let len = x.len();
+    let result = same_audio_overall(
+        &Recording { len, read: &good },
+        &Recording { len, read: &bad },
+        0,
+    );
+    assert!(matches!(result, Err(Error::BadCase(_))), "{result:?}");
 }
 
 #[test]

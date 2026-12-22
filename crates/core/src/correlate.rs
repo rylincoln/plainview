@@ -3,7 +3,7 @@
 use realfft::RealFftPlanner;
 use serde::{Deserialize, Serialize};
 
-use crate::{HOP, SR};
+use crate::{Result, HOP, SR};
 
 /// Length of one envelope hop in seconds.
 pub(crate) const HOP_S: f64 = HOP as f64 / SR as f64;
@@ -14,14 +14,20 @@ const DRIFT_WINDOW: usize = 60_000;
 /// Hops searched either side of the expected lag in each drift window.
 const DRIFT_PAD: usize = 500;
 
-/// Samples compared by [`same_audio`] (30 seconds).
-const COMPARE_LEN: i64 = 30 * SR as i64;
+/// Samples compared at a time by [`same_audio`] and [`same_audio_overall`]
+/// (30 seconds).
+const COMPARE_LEN: usize = 30 * SR as usize;
 
 /// How far into the overlap [`same_audio`] prefers to look (10 minutes).
-const COMPARE_START: i64 = 600 * SR as i64;
+const COMPARE_START: usize = 600 * SR as usize;
 
-/// Samples searched either side of the expected lag by [`same_audio`].
-const COMPARE_PAD: i64 = 2 * HOP as i64;
+/// Samples searched either side of the expected lag by [`same_audio`] and
+/// [`same_audio_overall`].
+const COMPARE_PAD: usize = 2 * HOP;
+
+/// A window with a lower RMS than this, about one step of 16-bit audio, is
+/// silent: whatever is left may be a recorder's idle pattern.
+const SILENT_RMS: f64 = 1.0;
 
 /// Best alignment of two envelopes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,44 +91,158 @@ pub fn window_lags(a: &[f32], b: &[f32], lag_hops: i64) -> Vec<DriftWindow> {
 }
 
 /// Peak normalised waveform correlation of two recordings placed `lag_hops`
-/// apart; 1.0 means they carry the very same audio.
+/// apart, in one window; 1.0 means they carry the very same audio there. See
+/// [`same_audio_overall`] for the recordings as a whole.
 ///
 /// Compares 30 s starting 10 minutes into the overlap, or up to 30 s from its
 /// start when the recordings are too short for that. Returns 0.0 when they
-/// overlap by a second or less.
+/// overlap by a second or less, or when either is silent in the window.
 pub fn same_audio(xa: &[i16], xb: &[i16], lag_hops: i64) -> f64 {
-    let (len_a, len_b) = (xa.len() as i64, xb.len() as i64);
-    let lag = lag_hops * HOP as i64;
-    let overlap_start = (-lag).max(0);
+    let Some(overlap) = Overlap::new(xa.len(), xb.len(), lag_hops) else {
+        return 0.0;
+    };
+    let (start, len) = if overlap.len >= COMPARE_START + COMPARE_LEN {
+        (COMPARE_START, COMPARE_LEN)
+    } else {
+        (0, overlap.len.min(COMPARE_LEN))
+    };
+    let (from_a, len_a) = overlap.padded_a(start, len);
+    let start_a = overlap.start_a + start;
+    let start_b = overlap.start_b + start;
+    let window = compare(
+        &xa[from_a..from_a + len_a],
+        start_a - from_a,
+        &xb[start_b..start_b + len],
+    );
+    match window {
+        Window::Compared(score) => score,
+        Window::OneSilent | Window::BothSilent => 0.0,
+    }
+}
 
-    let mut start_b = overlap_start + COMPARE_START;
-    let mut len = COMPARE_LEN;
-    if start_b + len > len_b || start_b + lag + len > len_a {
-        start_b = overlap_start;
-        len = len.min(len_b - start_b).min(len_a - (start_b + lag));
-        if len <= i64::from(SR) {
-            return 0.0;
+/// A recording that is read piece by piece.
+#[derive(Clone, Copy)]
+pub struct Recording<'a> {
+    /// Length in samples.
+    pub len: usize,
+    /// `read(start, len)` returns that many samples from `start` on. It is
+    /// only asked for samples that exist.
+    pub read: &'a dyn Fn(usize, usize) -> Result<Vec<i16>>,
+}
+
+/// Whether two recordings placed `lag_hops` apart carry the same audio
+/// throughout their overlap, as the lowest score of its 30 s chunks; scores
+/// are those of [`same_audio`].
+///
+/// Chunks that are silent in both recordings are skipped. One that is silent
+/// in only one of them makes the result 0.0, as do an overlap of a second or
+/// less and one without any sound. No more than one chunk of each recording is
+/// read at a time.
+pub fn same_audio_overall(a: &Recording, b: &Recording, lag_hops: i64) -> Result<f64> {
+    let Some(overlap) = Overlap::new(a.len, b.len, lag_hops) else {
+        return Ok(0.0);
+    };
+    let mut lowest: Option<f64> = None;
+    let mut start = 0;
+    while start < overlap.len {
+        let left = overlap.len - start;
+        // Less than a second at the end is too little to compare by itself.
+        let len = if left <= COMPARE_LEN + SR as usize {
+            left
+        } else {
+            COMPARE_LEN
+        };
+        let (from_a, len_a) = overlap.padded_a(start, len);
+        let window = compare(
+            &(a.read)(from_a, len_a)?,
+            overlap.start_a + start - from_a,
+            &(b.read)(overlap.start_b + start, len)?,
+        );
+        match window {
+            Window::Compared(score) => lowest = Some(lowest.map_or(score, |l| l.min(score))),
+            Window::OneSilent => return Ok(0.0),
+            Window::BothSilent => {}
         }
+        start += len;
+    }
+    Ok(lowest.unwrap_or(0.0))
+}
+
+/// The stretch, in samples, that two recordings have in common.
+struct Overlap {
+    start_a: usize,
+    start_b: usize,
+    len: usize,
+    /// Length of all of `a`.
+    len_a: usize,
+}
+
+impl Overlap {
+    /// `None` when there is no more than a second of it.
+    fn new(len_a: usize, len_b: usize, lag_hops: i64) -> Option<Self> {
+        let lag = usize::try_from(lag_hops.unsigned_abs()).ok()? * HOP;
+        let (start_a, start_b) = if lag_hops < 0 { (0, lag) } else { (lag, 0) };
+        let len = len_a
+            .saturating_sub(start_a)
+            .min(len_b.saturating_sub(start_b));
+        (len > SR as usize).then_some(Self {
+            start_a,
+            start_b,
+            len,
+            len_a,
+        })
     }
 
-    // Both starts are non-negative and both windows fit from here on; only
-    // the search pad around `a` can run past the ends.
-    let start_a = start_b + lag;
-    let padded_from = if start_a >= COMPARE_PAD {
-        start_a - COMPARE_PAD
-    } else {
-        0
-    };
-    let padded_to = (start_a + len + COMPARE_PAD).min(len_a);
-    let a = centred(&xa[padded_from as usize..padded_to as usize]);
-    let b = centred(&xb[start_b as usize..(start_b + len) as usize]);
+    /// Start and length in `a` of a window of the overlap, with the search pad
+    /// on either side as far as `a` goes.
+    fn padded_a(&self, start: usize, len: usize) -> (usize, usize) {
+        let from = (self.start_a + start).saturating_sub(COMPARE_PAD);
+        let to = (self.start_a + start + len + COMPARE_PAD).min(self.len_a);
+        (from, to - from)
+    }
+}
 
-    let energy_b: f64 = b.iter().map(|v| v * v).sum();
-    correlate_valid(&a, &b)
+/// What comparing one window of two recordings shows.
+enum Window {
+    BothSilent,
+    OneSilent,
+    /// Peak normalised correlation.
+    Compared(f64),
+}
+
+/// Compares `b` with the part of `padded_a` that starts at `lead`, searching
+/// [`COMPARE_PAD`] samples either way. Where `padded_a` has less than that to
+/// spare, the recording ended, and silence stands in for the rest.
+fn compare(padded_a: &[i16], lead: usize, b: &[i16]) -> Window {
+    let unpadded_a = centred(&padded_a[lead..lead + b.len()]);
+    let b = centred(b);
+    match (is_silent(&unpadded_a), is_silent(&b)) {
+        (true, true) => return Window::BothSilent,
+        (false, false) => {}
+        _ => return Window::OneSilent,
+    }
+
+    let mut a = vec![0.0; COMPARE_PAD - lead];
+    a.extend(centred(padded_a));
+    a.resize(b.len() + 2 * COMPARE_PAD, 0.0);
+
+    let energy_b = energy(&b);
+    let score = correlate_valid(&a, &b)
         .into_iter()
         .zip(sliding_energy(&a, b.len()))
         .map(|(c, energy_a)| c / ((energy_a * energy_b).sqrt() + 1e-9))
-        .fold(f64::NEG_INFINITY, f64::max)
+        .fold(f64::NEG_INFINITY, f64::max);
+    Window::Compared(score)
+}
+
+/// Whether the RMS of centred `x` is below [`SILENT_RMS`].
+fn is_silent(x: &[f64]) -> bool {
+    energy(x) < SILENT_RMS.powi(2) * x.len() as f64
+}
+
+/// Sum of squares.
+fn energy(x: &[f64]) -> f64 {
+    x.iter().map(|v| v * v).sum()
 }
 
 /// Cross-correlation at every overlap: index `k` holds the sum over `n` of
@@ -132,7 +252,40 @@ fn correlate_full(a: &[f64], b: &[f64]) -> Vec<f64> {
         return Vec::new();
     }
     let full_len = a.len() + b.len() - 1;
-    let size = full_len.next_power_of_two();
+    let mut corr = correlate_circular([(a, b)], full_len.next_power_of_two());
+    // Negative lags wrap around to the end; bring them to the front.
+    corr.rotate_right(b.len() - 1);
+    corr.truncate(full_len);
+    corr
+}
+
+/// The part of [`correlate_full`] where `b` lies wholly inside `a`: index `k`
+/// holds the sum over `n` of `a[n + k] * b[n]`. Empty when `b` is longer.
+fn correlate_valid(a: &[f64], b: &[f64]) -> Vec<f64> {
+    if b.is_empty() || b.len() > a.len() {
+        return Vec::new();
+    }
+    let last_lag = a.len() - b.len();
+    // The lags are few next to the length of `b`, so many short transforms
+    // are much faster than one of the whole length.
+    let size = (4 * (last_lag + 1)).next_power_of_two();
+    let block = size - last_lag;
+    let blocks = b.chunks(block).enumerate().map(|(i, part)| {
+        let from = i * block;
+        (&a[from..from + part.len() + last_lag], part)
+    });
+    let mut corr = correlate_circular(blocks, size);
+    corr.truncate(last_lag + 1);
+    corr
+}
+
+/// Sum over the `(a, b)` pairs of their circular cross-correlations of length
+/// `size`: index `k` holds the sum over `n` of `a[(n + k) % size] * b[n]`. No
+/// input may be longer than `size`.
+fn correlate_circular<'a>(
+    pairs: impl IntoIterator<Item = (&'a [f64], &'a [f64])>,
+    size: usize,
+) -> Vec<f64> {
     let mut planner = RealFftPlanner::<f64>::new();
     let forward = planner.plan_fft_forward(size);
     let spectrum = |x: &[f64]| {
@@ -145,40 +298,27 @@ fn correlate_full(a: &[f64], b: &[f64]) -> Vec<f64> {
         out
     };
 
-    let mut product = spectrum(a);
-    for (x, y) in product.iter_mut().zip(spectrum(b)) {
-        *x *= y.conj();
+    let mut sum = forward.make_output_vec();
+    for (a, b) in pairs {
+        for ((total, x), y) in sum.iter_mut().zip(spectrum(a)).zip(spectrum(b)) {
+            *total += x * y.conj();
+        }
     }
     // Both are real for real input; rounding can leave a trace that the
     // inverse transform would reject.
-    product[0].im = 0.0;
-    if let Some(nyquist) = product.last_mut() {
+    sum[0].im = 0.0;
+    if let Some(nyquist) = sum.last_mut() {
         nyquist.im = 0.0;
     }
 
     let mut corr = vec![0.0; size];
     planner
         .plan_fft_inverse(size)
-        .process(&mut product, &mut corr)
+        .process(&mut sum, &mut corr)
         .expect("buffers are sized by the plan");
-    // Negative lags wrap around to the end; bring them to the front.
-    corr.rotate_right(b.len() - 1);
-    corr.truncate(full_len);
     for v in &mut corr {
         *v /= size as f64;
     }
-    corr
-}
-
-/// The part of [`correlate_full`] where `b` lies wholly inside `a`: index `k`
-/// holds the sum over `n` of `a[n + k] * b[n]`. Empty when `b` is longer.
-fn correlate_valid(a: &[f64], b: &[f64]) -> Vec<f64> {
-    if b.is_empty() || b.len() > a.len() {
-        return Vec::new();
-    }
-    let mut corr = correlate_full(a, b);
-    corr.truncate(a.len());
-    corr.drain(..b.len() - 1);
     corr
 }
 
@@ -216,7 +356,7 @@ fn median(v: &mut [f64]) -> f64 {
 
 /// Sum of squares of every `len`-sample window of `x`.
 fn sliding_energy(x: &[f64], len: usize) -> Vec<f64> {
-    let mut energy: f64 = x[..len].iter().map(|v| v * v).sum();
+    let mut energy = energy(&x[..len]);
     let mut out = vec![energy];
     for (leaving, entering) in x.iter().zip(&x[len..]) {
         energy += entering * entering - leaving * leaving;
@@ -239,4 +379,28 @@ fn widen(x: &[f32]) -> Vec<f64> {
 fn round_to(v: f64, decimals: i32) -> f64 {
     let scale = 10f64.powi(decimals);
     (v * scale).round_ties_even() / scale
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valid_correlation_is_the_inner_part_of_the_full_one() {
+        let signal = |len: usize, step: usize| -> Vec<f64> {
+            (0..len).map(|i| ((i * step) % 101) as f64 - 50.0).collect()
+        };
+        // Equal lengths, a single block, and several with a short last one.
+        for (len_a, len_b) in [(1, 1), (40, 40), (50, 7), (1_000, 990), (5_000, 4_900)] {
+            let (a, b) = (signal(len_a, 37), signal(len_b, 53));
+            let valid = correlate_valid(&a, &b);
+            assert_eq!(valid.len(), len_a - len_b + 1);
+            for (k, v) in valid.iter().enumerate() {
+                let direct: f64 = b.iter().zip(&a[k..]).map(|(y, x)| x * y).sum();
+                assert!((v - direct).abs() < 1e-5, "{len_a}, {len_b}, lag {k}");
+            }
+        }
+        assert!(correlate_valid(&signal(3, 1), &signal(4, 1)).is_empty());
+        assert!(correlate_valid(&signal(3, 1), &[]).is_empty());
+    }
 }

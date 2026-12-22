@@ -140,10 +140,10 @@ fn a_camera_placed_by_a_low_one_is_low_too() {
     let c = stretched(&view(&other, 9_063, SCENE - 9_063, 13, 0.3), 1.000_05);
 
     let placed = solve(&[input("a", &a), input("b", &b), input("c", &c)]);
-    let weak = &placed[1..]
+    let weak = placed[1..]
         .iter()
         .find(|p| p.synced_via.as_deref() == Some("a"));
-    let strong = &placed[1..]
+    let strong = placed[1..]
         .iter()
         .find(|p| p.synced_via.as_deref() != Some("a"));
     let (weak, strong) = (weak.unwrap(), strong.unwrap());

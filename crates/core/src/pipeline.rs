@@ -10,7 +10,7 @@ use std::time::UNIX_EPOCH;
 use crate::case::{
     io_error, now_rfc3339, remove_if_present, Case, LogEntry, SourceFile, CASE_FILE,
 };
-use crate::correlate::{same_audio, HOP_S};
+use crate::correlate::{same_audio_overall, Recording, HOP_S};
 use crate::drift::DriftStatus;
 use crate::envelope::{envelope, loudness_strip};
 use crate::fingerprint::sha256_file;
@@ -292,22 +292,24 @@ fn sync_sources(case: &Case, dir: &Path, envelopes: &[Vec<f32>]) -> Result<SyncR
 
     // The callbacks cannot return an error, so it is kept for afterwards.
     let failure = RefCell::new(None);
-    let read = |id: &str| {
-        wav::read(&Case::audio_path(dir, id)).unwrap_or_else(|e| {
+    let same = |a: &str, b: &str, lag_hops: i64| {
+        compare_audio(dir, a, b, lag_hops).unwrap_or_else(|e| {
             failure.replace(Some(e));
-            Vec::new()
+            0.0
         })
     };
-    let tracks = group_tracks(
-        &mut placements,
-        &|a, b, lag_hops| same_audio(&read(a), &read(b), lag_hops),
-        &|id| loudness_strip(&read(id)),
-        &|id| {
-            // Not the video's duration: its audio may end sooner.
-            let input = inputs.iter().find(|i| i.id == id);
-            input.map_or(0.0, |i| i.envelope.len() as f64 * HOP_S)
-        },
-    );
+    let loudness = |id: &str| match wav::read(&Case::audio_path(dir, id)) {
+        Ok(samples) => loudness_strip(&samples),
+        Err(e) => {
+            failure.replace(Some(e));
+            String::new()
+        }
+    };
+    let tracks = group_tracks(&mut placements, &same, &loudness, &|id| {
+        // Not the video's duration: its audio may end sooner.
+        let input = inputs.iter().find(|i| i.id == id);
+        input.map_or(0.0, |i| i.envelope.len() as f64 * HOP_S)
+    });
     if let Some(e) = failure.into_inner() {
         return Err(e);
     }
@@ -319,6 +321,23 @@ fn sync_sources(case: &Case, dir: &Path, envelopes: &[Vec<f32>]) -> Result<SyncR
     };
     apply_manual_offsets(&mut sync, &case.manual_offsets);
     Ok(sync)
+}
+
+/// [`same_audio_overall`] of the derived audio of two sources, which is read
+/// only as far as it is being compared.
+fn compare_audio(dir: &Path, a: &str, b: &str, lag_hops: i64) -> Result<f64> {
+    let (path_a, path_b) = (Case::audio_path(dir, a), Case::audio_path(dir, b));
+    same_audio_overall(
+        &Recording {
+            len: wav::sample_count(&path_a)?,
+            read: &|start, len| wav::read_range(&path_a, start, len),
+        },
+        &Recording {
+            len: wav::sample_count(&path_b)?,
+            read: &|start, len| wav::read_range(&path_b, start, len),
+        },
+        lag_hops,
+    )
 }
 
 /// Moves the hand-placed sources, then starts the timeline at the earliest

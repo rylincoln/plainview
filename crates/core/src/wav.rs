@@ -55,8 +55,32 @@ pub(crate) fn part_path(path: &Path) -> PathBuf {
 
 /// Reads a file written by [`write`]. Any other format is [`Error::BadCase`].
 pub fn read(path: &Path) -> Result<Vec<i16>> {
+    read_range(path, 0, usize::MAX)
+}
+
+/// Reads up to `len` samples from `start_sample` on, as [`read`]; fewer if the
+/// file ends before that. Only these are held in memory.
+pub fn read_range(path: &Path, start_sample: usize, len: usize) -> Result<Vec<i16>> {
+    let mut reader = open(path)?;
+    let start = reader
+        .duration()
+        .min(u32::try_from(start_sample).unwrap_or(u32::MAX));
+    reader.seek(start).map_err(|e| io_error(path, e))?;
+    reader
+        .samples::<i16>()
+        .take(len)
+        .collect::<hound::Result<Vec<i16>>>()
+        .map_err(|e| wav_error(path, e))
+}
+
+/// Number of samples in a file that [`read`] accepts.
+pub fn sample_count(path: &Path) -> Result<usize> {
+    Ok(open(path)?.duration() as usize)
+}
+
+fn open(path: &Path) -> Result<WavReader<BufReader<File>>> {
     let file = File::open(path).map_err(|e| io_error(path, e))?;
-    let mut reader = WavReader::new(BufReader::new(file)).map_err(|e| wav_error(path, e))?;
+    let reader = WavReader::new(BufReader::new(file)).map_err(|e| wav_error(path, e))?;
     let spec = reader.spec();
     if spec != SPEC {
         let kind = match spec.sample_format {
@@ -71,10 +95,7 @@ pub fn read(path: &Path) -> Result<Vec<i16>> {
             spec.bits_per_sample,
         )));
     }
-    reader
-        .samples::<i16>()
-        .collect::<hound::Result<Vec<i16>>>()
-        .map_err(|e| wav_error(path, e))
+    Ok(reader)
 }
 
 fn wav_error(path: &Path, error: hound::Error) -> Error {

@@ -357,6 +357,22 @@ fn audio_that_ends_before_its_picture_does_not_lead() {
 }
 
 #[test]
+fn a_recording_muted_halfway_keeps_its_own_track() {
+    let s = Setup::new();
+    let half = s.root.path().join("half.wav");
+    let mut event = wav::read(&s.event).unwrap();
+    event[45 * SR as usize..].fill(0);
+    wav::write(&half, &event).unwrap();
+    let muted = s.clip_of("muted.mp4", CLIP_S, AudioKind::FromWav(half, 0.0));
+
+    let case = s.sync(&[muted, s.clip("whole.mp4", 0.0)]);
+    assert_offsets(&case, &[("muted", 0.0), ("whole", 0.0)]);
+    let tracks = &case.sync.as_ref().unwrap().tracks;
+    assert_eq!(tracks.len(), 2, "{tracks:?}");
+    assert!(s.audio("muted").is_file() && s.audio("whole").is_file());
+}
+
+#[test]
 fn audio_shorter_than_its_file_is_logged() {
     let s = Setup::new();
     let start = s.root.path().join("start.wav");
