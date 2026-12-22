@@ -48,9 +48,10 @@ pub struct Progress<'a> {
 /// to date. The case is created, named after its folder, if there is none.
 ///
 /// Videos already in the case are not added again, and no video is added if
-/// any of `add` cannot be read or lies inside the case folder. Finished work is saved as it is made, so
-/// calling this again with an empty `add` resumes an interrupted run. When
-/// there is nothing to do, `progress` is not called and nothing is written.
+/// any of `add` cannot be read or lies inside the case folder. Finished work is
+/// saved as it is made, so calling this again with an empty `add` resumes an
+/// interrupted run. When there is nothing to do, `progress` is not called and
+/// nothing is written.
 pub fn import_and_sync(
     case_dir: &Path,
     add: &[PathBuf],

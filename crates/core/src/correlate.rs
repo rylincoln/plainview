@@ -11,6 +11,9 @@ pub(crate) const HOP_S: f64 = HOP as f64 / SR as f64;
 /// Hops in each drift window (10 minutes).
 const DRIFT_WINDOW: usize = 60_000;
 
+/// Length of a drift window in seconds.
+pub(crate) const DRIFT_WINDOW_S: f64 = DRIFT_WINDOW as f64 * HOP_S;
+
 /// Hops searched either side of the expected lag in each drift window.
 const DRIFT_PAD: usize = 500;
 
@@ -45,7 +48,7 @@ pub struct Lag {
 pub struct DriftWindow {
     /// Start of the window in `b`, in seconds.
     pub at_s: f64,
-    /// Lag in seconds, with the sign of [`Lag::hops`].
+    /// Lag in seconds over the whole window, with the sign of [`Lag::hops`].
     pub lag_s: f64,
     /// Confidence, as [`Lag::z`].
     pub z: f64,

@@ -118,6 +118,22 @@ fn floats_survive_reopening_exactly() {
 }
 
 #[test]
+fn a_case_that_would_not_reopen_is_not_saved() {
+    let (dir, mut c) = new_case();
+    c.sources.push(source("cam", "/a/cam.mp4"));
+    c.save(dir.path()).unwrap();
+    let saved = fs::read(dir.path().join("case.json")).unwrap();
+
+    for offset_s in [f64::NAN, f64::INFINITY] {
+        // Past the check in `set_manual_offset`.
+        c.manual_offsets.insert("cam".to_string(), offset_s);
+        assert_bad_case(c.save(dir.path()));
+        assert_eq!(fs::read(dir.path().join("case.json")).unwrap(), saved);
+        assert!(!dir.path().join("case.json.tmp").exists());
+    }
+}
+
+#[test]
 fn create_twice_fails() {
     let (dir, case) = new_case();
     assert_bad_case(Case::create(dir.path(), "Other"));
@@ -167,6 +183,20 @@ fn same_name_different_folder_gets_distinct_ids() {
 
     c.sources.push(source(&id2, "/b/video.mp4"));
     assert_eq!(c.new_source_id(Path::new("/c/Video.mov")), "video-3");
+}
+
+#[test]
+fn ids_of_long_names_are_cut_short() {
+    let (_dir, mut c) = new_case();
+    let name = format!("/x/{}.mp4", "a".repeat(200));
+    let id = c.new_source_id(Path::new(&name));
+    assert_eq!(id, "a".repeat(64));
+    c.sources.push(source(&id, &name));
+    assert_eq!(c.new_source_id(Path::new(&name)), format!("{id}-2"));
+
+    // Not cut to end in a dash.
+    let name = format!("/x/{} {}.mp4", "b".repeat(63), "c".repeat(9));
+    assert_eq!(c.new_source_id(Path::new(&name)), "b".repeat(63));
 }
 
 #[test]

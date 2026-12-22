@@ -52,6 +52,19 @@ fn linear_is_fitted() {
 }
 
 #[test]
+fn intercept_is_the_lag_at_local_time_zero() {
+    // A window's lag is the one at its centre, 300 s after its start.
+    let lag_at = |t: f64| 12.345 + 5e-5 * t;
+    let lags: Vec<f64> = (0..6)
+        .map(|i| lag_at(600.0 * f64::from(i) + 300.0))
+        .collect();
+    let f = fit(&every_ten_minutes(&lags), 3600.0);
+    assert_eq!(f.status, DriftStatus::Fitted);
+    assert!((f.slope - 5e-5).abs() < 1e-9, "{f:?}");
+    assert!((f.intercept_s - 12.345).abs() < 0.001, "{f:?}");
+}
+
+#[test]
 fn one_wild_window_is_ignored() {
     let mut ws = falling();
     ws.push(w(3600.0, -95.21));

@@ -13,6 +13,9 @@ use crate::sync::SyncResult;
 use crate::{Error, Result};
 
 const SCHEMA_VERSION: u32 = 1;
+/// Longest id made from a file name, not counting the number that may follow.
+/// Ids become file names, whose length is limited.
+const MAX_SLUG_LEN: usize = 64;
 pub(crate) const CASE_FILE: &str = "case.json";
 
 /// One source video, identified by its fingerprint.
@@ -108,13 +111,16 @@ impl Case {
         Ok(case)
     }
 
-    /// Writes `case.json` in `dir`, replacing it in one step.
+    /// Writes `case.json` in `dir`, replacing it in one step. A case that could
+    /// not be read back is [`Error::BadCase`], and the old file stays.
     pub fn save(&self, dir: &Path) -> Result<()> {
         let path = dir.join(CASE_FILE);
         let tmp = dir.join("case.json.tmp");
-        let mut json = serde_json::to_vec_pretty(self)
-            .map_err(|e| Error::BadCase(format!("{}: {e}", path.display())))?;
+        let bad = |e: serde_json::Error| Error::BadCase(format!("{}: {e}", path.display()));
+        let mut json = serde_json::to_vec_pretty(self).map_err(bad)?;
         json.push(b'\n');
+        // JSON has no NaN or infinity: they are written as null without an error.
+        serde_json::from_slice::<Case>(&json).map_err(bad)?;
 
         let mut file = create_fresh(&tmp)?;
         file.write_all(&json)
@@ -137,6 +143,9 @@ impl Case {
             .filter(|run| !run.is_empty())
             .collect::<Vec<_>>()
             .join("-");
+        // Only ASCII is left in it, so it can be cut anywhere.
+        slug.truncate(MAX_SLUG_LEN);
+        slug.truncate(slug.trim_end_matches('-').len());
         if slug.is_empty() {
             slug.push_str("source");
         }

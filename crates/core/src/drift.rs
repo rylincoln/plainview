@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::correlate::DriftWindow;
+use crate::correlate::{DriftWindow, DRIFT_WINDOW_S};
 
 /// Windows below this confidence are not used.
 const MIN_Z: f64 = 6.0;
@@ -31,7 +31,7 @@ pub enum DriftStatus {
     TooShort,
 }
 
-/// The line `lag = intercept_s + slope * at`.
+/// The line `lag = intercept_s + slope * t`, with `t` in `b`'s local time.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DriftFit {
     pub status: DriftStatus,
@@ -91,18 +91,29 @@ fn theil_sen(windows: &[&DriftWindow]) -> (f64, f64) {
     for (i, a) in windows.iter().enumerate() {
         for b in &windows[i + 1..] {
             if a.at_s != b.at_s {
-                slopes.push((b.lag_s - a.lag_s) / (b.at_s - a.at_s));
+                slopes.push((b.lag_s - a.lag_s) / (centre_s(b) - centre_s(a)));
             }
         }
     }
     let slope = median(slopes);
-    let intercept = median(windows.iter().map(|w| w.lag_s - slope * w.at_s).collect());
+    let intercept = median(
+        windows
+            .iter()
+            .map(|w| w.lag_s - slope * centre_s(w))
+            .collect(),
+    );
     (slope, intercept)
+}
+
+/// The time a window's lag belongs to: measured over the whole window, it is
+/// the lag at its centre.
+fn centre_s(w: &DriftWindow) -> f64 {
+    w.at_s + DRIFT_WINDOW_S / 2.0
 }
 
 /// Distance of a window from the line, in seconds of lag.
 fn residual(w: &DriftWindow, slope: f64, intercept_s: f64) -> f64 {
-    (w.lag_s - (intercept_s + slope * w.at_s)).abs()
+    (w.lag_s - (intercept_s + slope * centre_s(w))).abs()
 }
 
 /// Median, or 0 when there are no values.
