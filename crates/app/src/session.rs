@@ -1,0 +1,364 @@
+//! The case that is open and the import that is running, if any. Nothing here
+//! depends on the window, so it can be tested without one.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use plainview_core::case::Case;
+use plainview_core::media::Tools;
+use plainview_core::pipeline::{
+    forget_source, import_and_sync_until, relocate_source, Progress, Stage,
+};
+use plainview_core::Error;
+use serde::{Deserialize, Serialize};
+
+use crate::store::{Recent, Settings, Store};
+
+/// What a command answers: a value, or a message to show.
+pub type Res<T> = Result<T, String>;
+
+/// Progress within one step is passed on no more often than this.
+const PROGRESS_EVERY: Duration = Duration::from_millis(100);
+
+const BUSY: &str = "Wait for the import to finish or stop it first.";
+
+/// A case as the window sees it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CaseView {
+    pub dir: PathBuf,
+    pub case: Case,
+    /// By source id.
+    pub files: BTreeMap<String, FileView>,
+    pub importing: bool,
+    /// Whether an import would have work to do.
+    pub needs_import: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct FileView {
+    /// Whether the source video is where the case says.
+    pub present: bool,
+    /// The file to show: the playback copy if there is one, else the source.
+    pub play_path: PathBuf,
+    pub uses_copy: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RecentView {
+    #[serde(flatten)]
+    pub recent: Recent,
+    /// Whether there is still a case in that folder.
+    pub present: bool,
+}
+
+/// A clock time read off a frame.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ClockReading {
+    pub source_id: String,
+    pub local_s: f64,
+    pub at: String,
+}
+
+/// What an import reports while it runs and as it ends.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ImportEvent {
+    Progress {
+        stage: &'static str,
+        source_id: Option<String>,
+        done: u64,
+        total: u64,
+    },
+    Finished {
+        view: CaseView,
+    },
+    Cancelled {
+        view: Option<CaseView>,
+    },
+    Failed {
+        message: String,
+        view: Option<CaseView>,
+    },
+}
+
+#[derive(Default)]
+struct State {
+    open: Option<PathBuf>,
+    /// The case being imported into and the flag that stops it. It stays
+    /// until the import has really ended, so that no two ever write one case.
+    import: Option<(PathBuf, Arc<AtomicBool>)>,
+}
+
+#[derive(Clone)]
+pub struct Session {
+    store: Store,
+    state: Arc<Mutex<State>>,
+}
+
+impl Session {
+    pub fn new(store: Store) -> Self {
+        Self {
+            store,
+            state: Arc::default(),
+        }
+    }
+
+    pub fn recent(&self) -> Vec<RecentView> {
+        let present = |r: &Recent| r.dir.join("case.json").is_file();
+        self.store
+            .recent()
+            .into_iter()
+            .map(|recent| RecentView {
+                present: present(&recent),
+                recent,
+            })
+            .collect()
+    }
+
+    pub fn forget_recent(&self, dir: &Path) -> Res<Vec<RecentView>> {
+        self.store.forget_recent(dir).map_err(|e| e.to_string())?;
+        Ok(self.recent())
+    }
+
+    /// Starts a case in `dir` and opens it.
+    pub fn create(&self, dir: &Path, name: &str) -> Res<CaseView> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Give the case a name.".to_string());
+        }
+        Case::create(dir, name).map_err(message)?;
+        self.open(dir)
+    }
+
+    /// Opens the case in `dir` in place of the one that is open.
+    pub fn open(&self, dir: &Path) -> Res<CaseView> {
+        let case = Case::open(dir).map_err(message)?;
+        self.close();
+        self.state().open = Some(dir.to_path_buf());
+        // Only a convenience: the case is open whether or not this is kept.
+        let _ = self.store.touch_recent(dir, &case.name);
+        self.view_of(dir)
+    }
+
+    /// Closes the open case, stopping its import.
+    pub fn close(&self) {
+        let mut state = self.state();
+        if let (Some(open), Some((dir, cancel))) = (&state.open, &state.import) {
+            if open == dir {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        }
+        state.open = None;
+    }
+
+    pub fn current(&self) -> Res<Option<CaseView>> {
+        let open = self.state().open.clone();
+        open.map(|dir| self.view_of(&dir)).transpose()
+    }
+
+    /// Adds videos to the open case and brings it up to date in the
+    /// background; with no videos it carries on where an earlier import
+    /// stopped. `emit` is called from that thread, last of all with how it
+    /// ended, unless the case has been closed by then.
+    pub fn start_import(
+        &self,
+        add: Vec<PathBuf>,
+        emit: impl Fn(ImportEvent) + Send + 'static,
+    ) -> Res<()> {
+        let tools = self.tools()?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let dir = {
+            let mut state = self.state();
+            let dir = state.open.clone().ok_or("No case is open.")?;
+            if state.import.is_some() {
+                return Err(BUSY.to_string());
+            }
+            state.import = Some((dir.clone(), cancel.clone()));
+            dir
+        };
+
+        let session = self.clone();
+        thread::spawn(move || {
+            let mut last: Option<(Stage, Option<String>, Instant)> = None;
+            let mut report = |p: Progress| {
+                let same_step = last.as_ref().is_some_and(|(stage, id, _)| {
+                    *stage == p.stage && id.as_deref() == p.source_id
+                });
+                let recent = last
+                    .as_ref()
+                    .is_some_and(|(.., at)| at.elapsed() < PROGRESS_EVERY);
+                if same_step && recent && p.done < p.total {
+                    return;
+                }
+                last = Some((p.stage, p.source_id.map(str::to_string), Instant::now()));
+                emit(ImportEvent::Progress {
+                    stage: stage_name(p.stage),
+                    source_id: p.source_id.map(str::to_string),
+                    done: p.done,
+                    total: p.total,
+                });
+            };
+            let result = import_and_sync_until(&dir, &add, &tools, &mut report, &cancel);
+
+            let still_open = {
+                let mut state = session.state();
+                state.import = None;
+                state.open.as_deref() == Some(&dir)
+            };
+            if !still_open {
+                return;
+            }
+            let view = session.view_of(&dir);
+            emit(match (result, view) {
+                (Ok(_), Ok(view)) => ImportEvent::Finished { view },
+                (Ok(_), Err(message)) => ImportEvent::Failed {
+                    message,
+                    view: None,
+                },
+                (Err(Error::Cancelled), view) => ImportEvent::Cancelled { view: view.ok() },
+                (Err(e), view) => ImportEvent::Failed {
+                    message: message(e),
+                    view: view.ok(),
+                },
+            });
+        });
+        Ok(())
+    }
+
+    /// Asks the running import to stop after the step it is on.
+    pub fn cancel_import(&self) {
+        if let Some((_, cancel)) = &self.state().import {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Takes a video out of the open case. The video itself is left alone.
+    pub fn remove_video(&self, id: &str) -> Res<CaseView> {
+        let dir = self.idle_dir()?;
+        forget_source(&dir, id).map_err(message)?;
+        self.view_of(&dir)
+    }
+
+    /// Places a video by hand, `offset_s` seconds after the first video's
+    /// start, or gives it back its measured place.
+    pub fn set_manual_offset(&self, id: &str, offset_s: Option<f64>) -> Res<CaseView> {
+        self.change(|case| match offset_s {
+            Some(offset_s) => case.set_manual_offset(id, offset_s),
+            None => {
+                case.clear_manual_offset(id);
+                Ok(())
+            }
+        })
+    }
+
+    pub fn set_wall_clock(&self, reading: Option<ClockReading>) -> Res<CaseView> {
+        self.change(|case| match &reading {
+            Some(r) => case.set_wall_clock(&r.source_id, r.local_s, &r.at),
+            None => {
+                case.wall_clock = None;
+                Ok(())
+            }
+        })
+    }
+
+    /// Points a video of the open case at the file `path`, which must have
+    /// the same fingerprint.
+    pub fn relocate_video(&self, id: &str, path: &Path) -> Res<CaseView> {
+        let dir = self.idle_dir()?;
+        relocate_source(&dir, id, path, &mut |_, _| {}).map_err(message)?;
+        self.view_of(&dir)
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.store.settings()
+    }
+
+    /// Sets the folder searched for ffmpeg and ffprobe before `PATH`. It is
+    /// kept only if both can then be found.
+    pub fn set_ffmpeg_dir(&self, dir: Option<PathBuf>) -> Res<Settings> {
+        Tools::locate(dir.as_deref()).map_err(tools_message)?;
+        let settings = Settings { ffmpeg_dir: dir };
+        self.store
+            .save_settings(&settings)
+            .map_err(|e| e.to_string())?;
+        Ok(settings)
+    }
+
+    fn tools(&self) -> Res<Tools> {
+        Tools::locate(self.store.settings().ffmpeg_dir.as_deref()).map_err(tools_message)
+    }
+
+    /// Changes the open case and saves it.
+    fn change(&self, f: impl FnOnce(&mut Case) -> plainview_core::Result<()>) -> Res<CaseView> {
+        let dir = self.idle_dir()?;
+        let mut case = Case::open(&dir).map_err(message)?;
+        f(&mut case).map_err(message)?;
+        case.save(&dir).map_err(message)?;
+        self.view_of(&dir)
+    }
+
+    /// The open case's folder, if no import is running.
+    fn idle_dir(&self) -> Res<PathBuf> {
+        let state = self.state();
+        if state.import.is_some() {
+            return Err(BUSY.to_string());
+        }
+        state.open.clone().ok_or("No case is open.".to_string())
+    }
+
+    fn view_of(&self, dir: &Path) -> Res<CaseView> {
+        let case = Case::open(dir).map_err(message)?;
+        let importing = matches!(&self.state().import, Some((d, _)) if d == dir);
+        let mut files = BTreeMap::new();
+        let mut audio_missing = false;
+        for source in &case.sources {
+            let copy = case
+                .playback_copies
+                .get(&source.id)
+                .map(|c| Case::playback_path(dir, &c.file_name))
+                .filter(|path| path.is_file());
+            audio_missing |= source.has_audio && !Case::audio_path(dir, &source.id).is_file();
+            files.insert(
+                source.id.clone(),
+                FileView {
+                    present: source.path.is_file(),
+                    uses_copy: copy.is_some(),
+                    play_path: copy.unwrap_or_else(|| source.path.clone()),
+                },
+            );
+        }
+        let needs_import = !case.sources.is_empty() && (case.sync.is_none() || audio_missing);
+        Ok(CaseView {
+            dir: dir.to_path_buf(),
+            case,
+            files,
+            importing,
+            needs_import,
+        })
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        // The state is a few plain values, sound even if a holder panicked.
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+fn stage_name(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Fingerprint => "fingerprint",
+        Stage::Decode => "decode",
+        Stage::Sync => "sync",
+    }
+}
+
+fn message(e: Error) -> String {
+    e.to_string()
+}
+
+fn tools_message(e: Error) -> String {
+    format!("{e}. Install ffmpeg, or choose the folder that holds ffmpeg and ffprobe in Settings.")
+}
