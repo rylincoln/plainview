@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::{HOP, SR};
 
 /// Length of one envelope hop in seconds.
-const HOP_S: f64 = HOP as f64 / SR as f64;
+pub(crate) const HOP_S: f64 = HOP as f64 / SR as f64;
 
 /// Hops in each drift window (10 minutes).
 const DRIFT_WINDOW: usize = 60_000;

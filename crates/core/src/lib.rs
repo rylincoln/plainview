@@ -6,6 +6,7 @@ pub mod envelope;
 pub mod error;
 pub mod fingerprint;
 pub mod media;
+pub mod sync;
 
 pub use error::{Error, Result};
 
