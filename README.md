@@ -4,6 +4,20 @@ Puts video recordings of the same event from several cameras on one shared timel
 
 Status: early development.
 
+## Why this exists
+
+I wrote this after a long encounter with police of my own. Afterwards I
+requested every recording of it, and what came back was several long video
+files from different cameras, with no way to watch them side by side and no
+way to search what was said. I wanted something simple: play all the cameras
+in step on one timeline, read and search a transcript, and note the moments
+that matter with exact times.
+
+My own case was minor. Other people have far more riding on footage like
+this, and most of them are not programmers, so this is being released as free
+open-source software that runs entirely on your own computer. Your videos
+stay where they are, are never changed, and nothing is sent anywhere.
+
 ## Running the tests
 
 Needs Rust (the version is pinned in `rust-toolchain.toml`) and `ffmpeg`.
