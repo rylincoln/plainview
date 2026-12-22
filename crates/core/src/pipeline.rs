@@ -313,7 +313,8 @@ fn sync_sources(case: &Case, dir: &Path, envelopes: &[Vec<f32>]) -> Result<SyncR
 
 /// Moves the hand-placed sources, then starts the timeline at the earliest
 /// placement again. Sources with neither audio nor a manual offset are not
-/// really placed: they have no say in this and stay at 0.
+/// really placed: they have no say in this and stay at 0. The first source is
+/// the exception once any offset is set by hand, as it is what those count from.
 fn apply_manual_offsets(sync: &mut SyncResult, manual: &BTreeMap<String, f64>) {
     // The first source comes first, so that the others follow it if it has
     // been moved from where it was solved to be.
@@ -335,14 +336,22 @@ fn apply_manual_offsets(sync: &mut SyncResult, manual: &BTreeMap<String, f64>) {
         }
     }
 
-    let is_placed = |p: &Placement| p.quality != SyncQuality::NoAudio;
-    let earliest = sync
+    let any_manual = sync
         .placements
         .iter()
-        .filter(|p| is_placed(p))
+        .any(|p| p.quality == SyncQuality::Manual);
+    let mut placed: Vec<&mut Placement> = sync
+        .placements
+        .iter_mut()
+        .enumerate()
+        .filter(|(i, p)| p.quality != SyncQuality::NoAudio || (*i == 0 && any_manual))
+        .map(|(_, p)| p)
+        .collect();
+    let earliest = placed
+        .iter()
         .map(|p| p.offset_s)
         .fold(f64::INFINITY, f64::min);
-    for p in sync.placements.iter_mut().filter(|p| is_placed(p)) {
+    for p in &mut placed {
         p.offset_s -= earliest;
     }
     for track in &mut sync.tracks {

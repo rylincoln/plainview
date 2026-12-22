@@ -452,6 +452,27 @@ fn clips_without_audio_do_not_hold_the_timeline_start() {
 }
 
 #[test]
+fn manual_offsets_count_from_a_silent_first_source() {
+    let s = Setup::new();
+    let mute = s.clip_of("mute.mp4", 2.0, AudioKind::None);
+    let mut case = s.sync(&[mute, s.clip("a.mp4", 0.0)]);
+
+    for (offset_s, mute_start, a_start) in [(12.5, 0.0, 12.5), (-4.0, 4.0, 0.0)] {
+        case.set_manual_offset("a", offset_s).unwrap();
+        case.save(&s.case_dir()).unwrap();
+        case = s.sync(&[]);
+        assert_eq!(placement(&case, "mute").offset_s, mute_start);
+        assert_eq!(placement(&case, "a").offset_s, a_start);
+        assert_eq!(placement(&case, "mute").quality, SyncQuality::NoAudio);
+        let tracks = &case.sync.as_ref().unwrap().tracks;
+        assert_eq!(
+            (tracks[0].offset_s, tracks[1].offset_s),
+            (mute_start, a_start)
+        );
+    }
+}
+
+#[test]
 fn no_sources_is_error() {
     let s = Setup::new();
     assert!(matches!(s.run(&[]).0, Err(Error::NoSources)));
