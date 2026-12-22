@@ -1,0 +1,145 @@
+mod common;
+
+use std::path::Path;
+
+use common::{make_media, AudioKind, MediaSpec};
+use plainview_core::media::{decode_mono, probe, ChannelChoice, Tools};
+use plainview_core::Error;
+use tempfile::{tempdir, TempDir};
+
+fn tools() -> Tools {
+    Tools::locate(None).expect("ffmpeg and ffprobe on PATH")
+}
+
+/// A 3 s clip; the returned directory keeps the file alive.
+fn clip(audio: AudioKind) -> (TempDir, std::path::PathBuf) {
+    let dir = tempdir().unwrap();
+    let path = make_media(
+        dir.path(),
+        "clip.mp4",
+        MediaSpec {
+            seconds: 3.0,
+            audio,
+        },
+    );
+    (dir, path)
+}
+
+fn rms(x: &[i16]) -> f64 {
+    let sum: f64 = x.iter().map(|&s| f64::from(s) * f64::from(s)).sum();
+    (sum / x.len() as f64).sqrt()
+}
+
+#[test]
+fn probe_reports_size_duration_audio() {
+    let (_dir, path) = clip(AudioKind::Noise);
+    let p = probe(&tools(), &path).unwrap();
+    assert!((p.duration_s - 3.0).abs() < 0.2);
+    assert_eq!((p.width, p.height), (160, 120));
+    assert!(p.has_audio);
+}
+
+#[test]
+fn probe_no_audio() {
+    let (_dir, path) = clip(AudioKind::None);
+    let p = probe(&tools(), &path).unwrap();
+    assert!(!p.has_audio);
+}
+
+#[test]
+fn decode_length_matches_duration() {
+    let (_dir, path) = clip(AudioKind::Noise);
+    let d = decode_mono(&tools(), &path).unwrap();
+    assert!((d.samples.len() as f64 / 16000.0 - 3.0).abs() < 0.2);
+    assert_eq!(d.channel, ChannelChoice::Mixed);
+}
+
+#[test]
+fn decode_keeps_live_channel() {
+    let (_dir, path) = clip(AudioKind::RightOnlyNoise);
+    let d = decode_mono(&tools(), &path).unwrap();
+    assert_eq!(d.channel, ChannelChoice::RightOnly);
+    assert!(rms(&d.samples) > 100.0);
+
+    let (_dir, path) = clip(AudioKind::LeftOnlyNoise);
+    let d = decode_mono(&tools(), &path).unwrap();
+    assert_eq!(d.channel, ChannelChoice::LeftOnly);
+    assert!(rms(&d.samples) > 100.0);
+}
+
+#[test]
+fn decode_no_audio_is_empty() {
+    let (_dir, path) = clip(AudioKind::None);
+    let d = decode_mono(&tools(), &path).unwrap();
+    assert!(d.samples.is_empty());
+    assert_eq!(d.channel, ChannelChoice::Mixed);
+}
+
+#[test]
+fn odd_path() {
+    let root = tempdir().unwrap();
+    let dir = root.path().join("dir with space");
+    std::fs::create_dir(&dir).unwrap();
+    let path = make_media(
+        &dir,
+        "sp ace's ünï.mp4",
+        MediaSpec {
+            seconds: 1.0,
+            audio: AudioKind::Noise,
+        },
+    );
+    assert!(probe(&tools(), &path).unwrap().has_audio);
+    assert!(!decode_mono(&tools(), &path).unwrap().samples.is_empty());
+}
+
+/// A bare file name containing a colon must not be read as a protocol.
+/// This is the only test that depends on the current directory.
+#[cfg(unix)]
+#[test]
+fn relative_name_with_colon() {
+    let (dir, path) = clip(AudioKind::Noise);
+    std::fs::rename(path, dir.path().join("take:1.mp4")).unwrap();
+    let tools = tools();
+    std::env::set_current_dir(dir.path()).unwrap();
+    let name = Path::new("take:1.mp4");
+    assert!(probe(&tools, name).unwrap().has_audio);
+    assert!(!decode_mono(&tools, name).unwrap().samples.is_empty());
+}
+
+#[test]
+fn locate_missing_dir_falls_back_to_path() {
+    let dir = tempdir().unwrap();
+    let t = Tools::locate(Some(&dir.path().join("nope"))).unwrap();
+    assert!(t.ffmpeg.is_file());
+    assert!(t.ffprobe.is_file());
+}
+
+#[test]
+fn locate_prefers_given_dir() {
+    let dir = tempdir().unwrap();
+    let ffmpeg = dir
+        .path()
+        .join(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&ffmpeg, b"").unwrap();
+    let t = Tools::locate(Some(dir.path())).unwrap();
+    assert_eq!(t.ffmpeg, ffmpeg);
+    assert_ne!(t.ffprobe.parent(), Some(dir.path()));
+}
+
+#[test]
+fn not_a_video_is_tool_failed() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("notes.mp4");
+    std::fs::write(&path, "just some text\n").unwrap();
+    let err = probe(&tools(), &path).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::ToolFailed {
+                tool: "ffprobe",
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+}

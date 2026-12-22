@@ -2,6 +2,7 @@
 
 pub mod error;
 pub mod fingerprint;
+pub mod media;
 
 pub use error::{Error, Result};
 
