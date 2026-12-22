@@ -1,0 +1,9 @@
+target/
+.superpowers/
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.wav
+*.m4a
+*.mp3
