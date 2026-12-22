@@ -1,0 +1,12 @@
+//! Core library: places several video recordings on one shared timeline.
+
+pub mod error;
+pub mod fingerprint;
+
+pub use error::{Error, Result};
+
+/// Analysis sample rate in Hz.
+pub const SR: u32 = 16_000;
+
+/// Envelope hop in samples (10 ms at [`SR`]).
+pub const HOP: usize = 160;
