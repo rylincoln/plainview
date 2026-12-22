@@ -37,6 +37,10 @@ impl Store {
         Self { dir }
     }
 
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// The recent cases, latest first.
     pub fn recent(&self) -> Vec<Recent> {
         self.read("recent.json").unwrap_or_default()

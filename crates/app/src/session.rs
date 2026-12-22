@@ -11,8 +11,10 @@ use std::time::{Duration, Instant};
 use plainview_core::case::Case;
 use plainview_core::media::Tools;
 use plainview_core::pipeline::{
-    forget_source, import_and_sync_until, relocate_source, Progress, Stage,
+    drop_playback_copy, forget_source, import_and_sync_until, make_playback_copy, relocate_source,
+    Progress, Stage,
 };
+use plainview_core::playback::{make_test_clip, pick_encoder, TestClip};
 use plainview_core::Error;
 use serde::{Deserialize, Serialize};
 
@@ -84,6 +86,35 @@ pub enum ImportEvent {
         view: Option<CaseView>,
     },
 }
+
+/// The generated clips of the playback self-test.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SelfTestSet {
+    /// The ffmpeg encoder that made them.
+    pub encoder: String,
+    pub clips: Vec<SelfTestClip>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SelfTestClip {
+    pub id: String,
+    pub path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+    /// Where the clip starts on the test's timeline.
+    pub offset_s: f64,
+    pub duration_s: f64,
+}
+
+/// Sizes and starts of the self-test clips: four cameras of different shapes
+/// that began at different times.
+const SELF_TEST_CLIPS: [(u32, u32, f64); 4] = [
+    (1280, 720, 0.0),
+    (704, 480, 2.5),
+    (640, 480, 5.0),
+    (1920, 1080, 7.5),
+];
+const SELF_TEST_CLIP_S: f64 = 60.0;
 
 #[derive(Default)]
 struct State {
@@ -289,6 +320,74 @@ impl Session {
         let dir = self.idle_dir()?;
         relocate_source(&dir, id, path, &mut |_, _| {}).map_err(message)?;
         self.view_of(&dir)
+    }
+
+    /// Makes a playback copy of a video of the open case, no taller than
+    /// `max_height` lines if that is given. `progress` goes from 0 to 1. It
+    /// counts as an import: nothing else changes the case meanwhile, and
+    /// [`Session::cancel_import`] stops it.
+    pub fn make_playback_copy(
+        &self,
+        id: &str,
+        max_height: Option<u32>,
+        progress: &mut dyn FnMut(f64),
+    ) -> Res<CaseView> {
+        let tools = self.tools()?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let dir = {
+            let mut state = self.state();
+            let dir = state.open.clone().ok_or("No case is open.")?;
+            if state.import.is_some() {
+                return Err(BUSY.to_string());
+            }
+            state.import = Some((dir.clone(), cancel.clone()));
+            dir
+        };
+        let result = make_playback_copy(&dir, id, &tools, max_height, progress, &cancel);
+        self.state().import = None;
+        result.map_err(message)?;
+        self.view_of(&dir)
+    }
+
+    /// Deletes a video's playback copy, so that the video itself is shown.
+    pub fn drop_playback_copy(&self, id: &str) -> Res<CaseView> {
+        let dir = self.idle_dir()?;
+        drop_playback_copy(&dir, id).map_err(message)?;
+        self.view_of(&dir)
+    }
+
+    /// The clips of the playback self-test, generated on first use and kept
+    /// with the app's own files.
+    pub fn self_test_set(&self) -> Res<SelfTestSet> {
+        let tools = self.tools()?;
+        let encoder = pick_encoder(&tools).map_err(message)?;
+        let folder = self.store.dir().join("self-test");
+        let mut clips = Vec::new();
+        for (i, (width, height, start_s)) in SELF_TEST_CLIPS.into_iter().enumerate() {
+            let id = format!("camera-{}", i + 1);
+            let path = folder.join(format!("{id}-{}.{}", encoder.name, encoder.format));
+            if !path.is_file() {
+                let clip = TestClip {
+                    width,
+                    height,
+                    seconds: SELF_TEST_CLIP_S,
+                    start_s,
+                };
+                make_test_clip(&tools, encoder, clip, &path).map_err(message)?;
+            }
+            clips.push(SelfTestClip {
+                id,
+                path,
+                width,
+                height,
+                offset_s: start_s,
+                duration_s: SELF_TEST_CLIP_S,
+            });
+        }
+        Ok(SelfTestSet {
+            encoder: encoder.name.to_string(),
+            clips,
+        })
     }
 
     pub fn settings(&self) -> Settings {

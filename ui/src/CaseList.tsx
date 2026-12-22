@@ -6,6 +6,7 @@ import { text } from "./text";
 interface Props {
   onOpen: (view: CaseView) => void;
   onError: (message: string) => void;
+  onSelfTest?: () => void;
 }
 
 const pickFolder = async () => {
@@ -13,7 +14,7 @@ const pickFolder = async () => {
   return typeof dir === "string" ? dir : null;
 };
 
-export function CaseList({ onOpen, onError }: Props) {
+export function CaseList({ onOpen, onError, onSelfTest }: Props) {
   const [recent, setRecent] = useState<Recent[]>([]);
   const [creating, setCreating] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -77,6 +78,11 @@ export function CaseList({ onOpen, onError }: Props) {
           )}
         </div>
       ))}
+      <p>
+        <button className="link" onClick={onSelfTest}>
+          {text.selfTest.open}
+        </button>
+      </p>
       {settingsOpen && <SettingsDialog onError={onError} onClose={() => setSettingsOpen(false)} />}
     </div>
   );

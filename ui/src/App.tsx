@@ -5,6 +5,7 @@ import { api, type CaseView, errorText, onImport } from "./api";
 import { isVideoName, videoExtensions } from "./cameras";
 import { CaseList } from "./CaseList";
 import { ImportScreen, type Progress } from "./ImportScreen";
+import { SelfTest } from "./SelfTest";
 import { text } from "./text";
 import { Viewer } from "./Viewer";
 
@@ -15,6 +16,8 @@ export function App() {
   const [stopping, setStopping] = useState(false);
   const [dropOver, setDropOver] = useState(false);
   const [adding, setAdding] = useState(false);
+  /** "only" when the app was started just to run the self-test. */
+  const [selfTest, setSelfTest] = useState<"off" | "on" | "only">("off");
   const viewRef = useRef(view);
   viewRef.current = view;
 
@@ -49,6 +52,7 @@ export function App() {
 
   useEffect(() => {
     api.currentCase().then(setView, fail);
+    api.selfTestOnly().then((only) => only && setSelfTest("only"), fail);
     const unlisten = onImport((event) => {
       if (event.kind === "progress") {
         setProgress(event);
@@ -108,6 +112,10 @@ export function App() {
 
   const ready = view && view.case.sync && !view.importing && !view.needs_import && !adding;
 
+  if (selfTest !== "off") {
+    return <SelfTest onClose={selfTest === "only" ? null : () => setSelfTest("off")} />;
+  }
+
   return (
     <>
       {error && (
@@ -117,7 +125,7 @@ export function App() {
         </div>
       )}
       {!view ? (
-        <CaseList onOpen={setView} onError={setError} />
+        <CaseList onOpen={setView} onError={setError} onSelfTest={() => setSelfTest("on")} />
       ) : ready ? (
         <Viewer
           view={view}

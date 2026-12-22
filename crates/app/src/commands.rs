@@ -6,21 +6,34 @@ use std::path::PathBuf;
 use tauri::ipc::Invoke;
 use tauri::{App, AppHandle, Emitter, Manager, State};
 
-use crate::session::{CaseView, ClockReading, ImportEvent, RecentView, Res, Session};
+use crate::session::{CaseView, ClockReading, ImportEvent, RecentView, Res, SelfTestSet, Session};
 use crate::store::{Settings, Store};
 
 /// The event that carries an [`ImportEvent`] to the window.
 const IMPORT_EVENT: &str = "import";
+/// The event that carries a playback copy's progress, from 0 to 1.
+const COPY_EVENT: &str = "copy";
+/// Given on the command line, it runs the playback self-test, prints the
+/// report and quits.
+const SELF_TEST_FLAG: &str = "--self-test";
 
 pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let dir = app.path().app_data_dir()?;
     let session = Session::new(Store::new(dir));
     // A case folder given on the command line is opened straight away. If it
     // cannot be, the app starts on its list of cases as usual.
-    if let Some(case_dir) = std::env::args_os().nth(1) {
-        let _ = session.open(&PathBuf::from(case_dir));
+    if let Some(arg) = std::env::args_os().nth(1).filter(|a| a != SELF_TEST_FLAG) {
+        let _ = session.open(&PathBuf::from(arg));
     }
     app.manage(session);
+    // A web view stops drawing while its window is covered, which would spoil
+    // the measurements of a test run started from a terminal.
+    if self_test_only() {
+        if let Some(window) = app.get_webview_window("main") {
+            window.set_always_on_top(true)?;
+            window.set_focus()?;
+        }
+    }
     Ok(())
 }
 
@@ -41,6 +54,12 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         relocate_video,
         settings,
         set_ffmpeg_dir,
+        make_playback_copy,
+        drop_playback_copy,
+        self_test_set,
+        self_test_only,
+        self_test_done,
+        app_version,
     ]
 }
 
@@ -165,4 +184,62 @@ fn settings(session: State<Session>) -> Settings {
 #[tauri::command(async)]
 fn set_ffmpeg_dir(session: State<Session>, dir: Option<PathBuf>) -> Res<Settings> {
     session.set_ffmpeg_dir(dir)
+}
+
+#[derive(Clone, serde::Serialize)]
+struct CopyProgress<'a> {
+    id: &'a str,
+    done: f64,
+}
+
+#[tauri::command(async)]
+fn make_playback_copy(
+    app: AppHandle,
+    session: State<Session>,
+    id: String,
+    max_height: Option<u32>,
+) -> Res<CaseView> {
+    let mut report = |done: f64| {
+        let _ = app.emit(COPY_EVENT, CopyProgress { id: &id, done });
+    };
+    let view = session.make_playback_copy(&id, max_height, &mut report)?;
+    allow(&app, view)
+}
+
+#[tauri::command(async)]
+fn drop_playback_copy(app: AppHandle, session: State<Session>, id: String) -> Res<CaseView> {
+    allow(&app, session.drop_playback_copy(&id)?)
+}
+
+#[tauri::command(async)]
+fn self_test_set(app: AppHandle, session: State<Session>) -> Res<SelfTestSet> {
+    let set = session.self_test_set()?;
+    let scope = app.asset_protocol_scope();
+    for clip in &set.clips {
+        scope.allow_file(&clip.path).map_err(|e| e.to_string())?;
+    }
+    Ok(set)
+}
+
+/// Whether the app was started only to run the self-test.
+#[tauri::command(async)]
+fn self_test_only() -> bool {
+    std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == SELF_TEST_FLAG)
+}
+
+/// Takes the self-test's report. An app started only for the test prints it
+/// and quits, with a failing status if the test did not pass.
+#[tauri::command(async)]
+fn self_test_done(app: AppHandle, report: String, passed: bool) {
+    if self_test_only() {
+        println!("{report}");
+        app.exit(if passed { 0 } else { 1 });
+    }
+}
+
+#[tauri::command(async)]
+fn app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
 }

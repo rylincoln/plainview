@@ -91,5 +91,20 @@ export const text = {
     clear: "Clear",
     close: "Close",
   },
+  selfTest: {
+    title: "Playback check",
+    open: "Check playback on this computer…",
+    intro:
+      "Four generated test videos are played together for about half a minute to see how well this computer keeps them in step. None of your own videos are used. The sound is muted.",
+    phase: {
+      preparing: "Making the test videos…",
+      loading: "Loading…",
+      playing: "Playing…",
+      done: "",
+    },
+    done: "This is the result. If you are reporting how the app runs on your computer, paste it into the report.",
+    copy: "Copy the result",
+    camera: (n: number, width: number, height: number) => `Camera ${n} (${width}x${height})`,
+  },
   videoFiles: "Video files",
 };

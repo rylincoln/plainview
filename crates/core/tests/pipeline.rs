@@ -10,7 +10,8 @@ use plainview_core::case::Case;
 use plainview_core::fingerprint::sha256_file;
 use plainview_core::media::Tools;
 use plainview_core::pipeline::{
-    forget_source, import_and_sync, import_and_sync_until, relocate_source, Progress, Stage,
+    drop_playback_copy, forget_source, import_and_sync, import_and_sync_until, make_playback_copy,
+    relocate_source, Progress, Stage,
 };
 use plainview_core::sync::{Placement, SyncQuality};
 use plainview_core::{wav, Error, Result, SR};
@@ -821,4 +822,66 @@ fn clearing_a_manual_offset_brings_the_measured_place_back() {
     assert!(case.sync.is_none());
     case.save(&s.case_dir()).unwrap();
     assert!((placement(&s.sync(&[]), "b").offset_s - 0.5).abs() < 0.03);
+}
+
+#[test]
+fn playback_copy_is_made_recorded_and_dropped() {
+    let s = Setup::new();
+    let a = s.clip_of("a.mp4", 5.0, AudioKind::Noise);
+    let synced = s.sync(std::slice::from_ref(&a));
+    let before = sha256_file(&a, &mut |_, _| {}).unwrap();
+    let tools = Tools::locate(None).expect("ffmpeg and ffprobe on PATH");
+    let never = AtomicBool::new(false);
+
+    let mut seen = Vec::new();
+    let case = make_playback_copy(
+        &s.case_dir(),
+        "a",
+        &tools,
+        Some(90),
+        &mut |p| seen.push(p),
+        &never,
+    )
+    .unwrap();
+    let copy = &case.playback_copies["a"];
+    assert_eq!((copy.width, copy.height), (120, 90));
+    assert!(Case::playback_path(&s.case_dir(), &copy.file_name).is_file());
+    assert!(seen.iter().all(|p| (0.0..=1.0).contains(p)));
+    assert_eq!(case.log.last().unwrap().action, "playback_copy");
+    // The copy changes nothing about the source or its place.
+    assert_eq!(case.sources, synced.sources);
+    assert_eq!(case.sync, synced.sync);
+    assert_eq!(sha256_file(&a, &mut |_, _| {}).unwrap(), before);
+    assert_eq!(Case::open(&s.case_dir()).unwrap(), case);
+
+    // A second copy replaces the first.
+    let case = make_playback_copy(&s.case_dir(), "a", &tools, None, &mut |_| {}, &never).unwrap();
+    assert_eq!(case.playback_copies["a"].height, 120);
+    let folder = s.case_dir().join("derived").join("playback");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+
+    // A stopped one leaves the source with none.
+    let stopped = make_playback_copy(
+        &s.case_dir(),
+        "a",
+        &tools,
+        None,
+        &mut |_| {},
+        &AtomicBool::new(true),
+    );
+    assert!(matches!(stopped, Err(Error::Cancelled)));
+    assert!(Case::open(&s.case_dir())
+        .unwrap()
+        .playback_copies
+        .is_empty());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+
+    make_playback_copy(&s.case_dir(), "a", &tools, None, &mut |_| {}, &never).unwrap();
+    let case = drop_playback_copy(&s.case_dir(), "a").unwrap();
+    assert!(case.playback_copies.is_empty());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+    assert!(matches!(
+        make_playback_copy(&s.case_dir(), "nope", &tools, None, &mut |_| {}, &never),
+        Err(Error::BadCase(_))
+    ));
 }

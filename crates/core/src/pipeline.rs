@@ -9,13 +9,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 
 use crate::case::{
-    io_error, now_rfc3339, remove_if_present, Case, LogEntry, SourceFile, CASE_FILE,
+    io_error, now_rfc3339, remove_if_present, Case, LogEntry, PlaybackCopy, SourceFile, CASE_FILE,
 };
 use crate::correlate::{same_audio_overall, Recording, HOP_S};
 use crate::drift::DriftStatus;
 use crate::envelope::{envelope, loudness_strip};
 use crate::fingerprint::sha256_file;
 use crate::media::{decode_mono, probe, ChannelChoice, Probe, Tools};
+use crate::playback::{make_copy, pick_encoder};
 use crate::sync::{group_tracks, solve, Placement, SyncInput, SyncQuality, SyncResult};
 use crate::{wav, Error, Result, SR};
 
@@ -162,6 +163,64 @@ pub fn relocate_source(
     source.size_bytes = metadata.len();
     source.modified_unix = modified_unix(&metadata);
     case.log.push(log_entry("source_relocated", detail));
+    case.save(case_dir)?;
+    Ok(case)
+}
+
+/// Makes a playback copy of a source for a window that cannot show the video
+/// itself, or shows it too slowly, in place of any copy it had. The picture is
+/// made no taller than `max_height` lines if that is given. `progress` goes
+/// from 0 to 1. The source is only read.
+pub fn make_playback_copy(
+    case_dir: &Path,
+    id: &str,
+    tools: &Tools,
+    max_height: Option<u32>,
+    progress: &mut dyn FnMut(f64),
+    cancel: &AtomicBool,
+) -> Result<Case> {
+    let mut case = Case::open(case_dir)?;
+    let Some(source) = case.sources.iter().find(|s| s.id == id).cloned() else {
+        return Err(Error::BadCase(format!("no source with id {id}")));
+    };
+    let encoder = pick_encoder(tools)?;
+    let file_name = format!("{id}.{}", encoder.format);
+    let dst = Case::playback_path(case_dir, &file_name);
+
+    // The old copy is off the record before it is replaced.
+    case.remove_playback(case_dir, id)?;
+    case.save(case_dir)?;
+    let length = source.duration_s.max(f64::MIN_POSITIVE);
+    let mut report = |seconds: f64| progress((seconds / length).clamp(0.0, 1.0));
+    make_copy(
+        tools,
+        encoder,
+        &source.path,
+        &dst,
+        max_height,
+        &mut report,
+        cancel,
+    )?;
+
+    let made = probe(tools, &dst)?;
+    let copy = PlaybackCopy {
+        file_name,
+        width: made.width,
+        height: made.height,
+        encoder: encoder.name.to_string(),
+        made: now_rfc3339(),
+    };
+    let detail = format!("{id}: {}x{} {}", copy.width, copy.height, copy.encoder);
+    case.set_playback_copy(id, copy)?;
+    case.log.push(log_entry("playback_copy", detail));
+    case.save(case_dir)?;
+    Ok(case)
+}
+
+/// Deletes a source's playback copy, so that the source itself is shown.
+pub fn drop_playback_copy(case_dir: &Path, id: &str) -> Result<Case> {
+    let mut case = Case::open(case_dir)?;
+    case.remove_playback(case_dir, id)?;
     case.save(case_dir)?;
     Ok(case)
 }

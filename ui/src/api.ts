@@ -106,6 +106,10 @@ export const api = {
     invoke<CaseView>("set_manual_offset", { id, offsetS }),
   setWallClock: (reading: WallClock | null) => invoke<CaseView>("set_wall_clock", { reading }),
   relocateVideo: (id: string, path: string) => invoke<CaseView>("relocate_video", { id, path }),
+  makePlaybackCopy: (id: string, maxHeight: number | null) =>
+    invoke<CaseView>("make_playback_copy", { id, maxHeight }),
+  dropPlaybackCopy: (id: string) => invoke<CaseView>("drop_playback_copy", { id }),
+  selfTestOnly: () => invoke<boolean>("self_test_only"),
   settings: () => invoke<Settings>("settings"),
   setFfmpegDir: (dir: string | null) => invoke<Settings>("set_ffmpeg_dir", { dir }),
 };
