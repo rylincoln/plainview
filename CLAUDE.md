@@ -4,11 +4,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Plainview will be a local desktop app (Tauri 2, Rust core, React front end) for reviewing police recordings of one encounter from several cameras: synced playback, transcripts, flags, exports. Stage 1 of 6 is done: a Rust core library that fingerprints videos, decodes their audio and places every camera on one shared timeline, plus a command-line harness for acceptance checks. Stage 2 (app shell and synced viewer) is in progress. There is no transcription yet.
+Plainview will be a local desktop app (Tauri 2, Rust core, React front end) for reviewing police recordings of one encounter from several cameras: synced playback, transcripts, flags, exports. Stage 1 of 6 is done: a Rust core library that fingerprints videos, decodes their audio and places every camera on one shared timeline, plus a command-line harness for acceptance checks. Stage 2 (app shell and synced viewer) is built but not yet checked by hand; see "Not yet checked" in its plan. There is no transcription yet.
 
 - Spec for the whole app: `docs/superpowers/specs/2026-12-22-footage-review-desktop-app-design.md`. Read it before adding a stage or making a product decision; its anti-goals and "order of work" bind later stages.
 - Plan for stage 2: `docs/superpowers/plans/2026-12-22-plainview-app-shell-viewer.md`.
-- Plan for the core: `docs/superpowers/plans/2026-12-22-plainview-core-sync.md`. Its final section, "Amendments made during execution", overrides the task text above it and lists known limits. Read it before changing sync, track grouping, decode or case storage.
+- Plan for the core: `docs/superpowers/plans/2026-12-22-plainview-core-sync.md`. Read it before changing sync, track grouping, decode or case storage.
+- In both plans the section "Amendments made during execution" overrides the text above it and lists known limits.
 
 ## Commands
 
@@ -47,6 +48,14 @@ Cargo workspace of three crates: `plainview-core` (library, no UI dependency), `
 
 `case` owns the case folder: `case.json` (sources, sync result, manual offsets, processing log; versioned, written atomically) plus `derived/`, which is safe to delete. Sources are referenced by path, never copied.
 
+`playback` makes what the window can show: playback copies of sources the web view cannot play (in `derived/playback/`, only ever shown, never the file of record) and generated clips for the self-test.
+
+### App
+
+- `crates/app/src/session.rs` holds all app logic (open case, the one running import, recent cases, settings) and has no Tauri dependency, so `crates/app/tests/session.rs` tests it without a window. `commands.rs` is a thin Tauri layer over it whose only own work is granting the web view access to the open case's videos. Long work runs on a thread and reports through the `import` and `copy` events.
+- Front end: `timeline.ts` (the timeline rule), `follow.ts` (how a muted camera is brought back in step) and `measure.ts` (self-test verdict) are pure and unit-tested. `player.ts` drives the `<video>` elements every frame, outside React; components read from it through `usePlayer`. All user-facing strings live in `text.ts`.
+- Playback sync was tuned against real web-view behaviour (speed changes cost time; the audio camera stutters on start). Before changing `follow.ts` or `player.ts`, run the self-test and compare: `pnpm tauri build --no-bundle && ./target/release/plainview-app --self-test`. Build with `VITE_SELF_TEST_TRACE=1` to get a frame-by-frame trace in the report. The test window must stay in view: a covered web view stops drawing.
+
 Shared constants: `SR = 16_000` and `HOP = 160` in `lib.rs`.
 
 Timeline rule, used everywhere: `local = (T - offset_s) * rate`, where `T = 0` is the start of the earliest placed camera.
@@ -57,7 +66,7 @@ Tests are integration tests, one file per module in `crates/core/tests/`, with s
 
 - **Synthetic data only.** No real footage, audio, transcripts, file names or people's names from any real case in the repo, tests, fixtures, commit messages or docs. The acceptance check against the owner's recordings runs locally through `plainview-cli compare`; its inputs and outputs stay outside the repo.
 - **Sources are read-only.** The core never writes to, renames or moves a source video, and refuses a source inside the case folder.
-- **No network access** in the core.
+- **No network access** in the core or the app.
 - **External programs get an argument list**, never a shell string.
 - **One source's decoded audio in memory at a time.**
 - **The name "Plainview"** appears only in crate names, the binary name, `crates/app/tauri.conf.json` (product name, window title, identifier) and `README.md` (it may still change before first release). Keep it out of code and messages.

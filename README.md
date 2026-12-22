@@ -32,6 +32,23 @@ WebKitGTK development packages listed in `.github/workflows/ci.yml`.
     pnpm install
     pnpm tauri dev
 
+The app needs `ffmpeg` and `ffprobe`, either installed for the whole computer
+or in a folder chosen under Settings.
+
+### Checking playback on your computer
+
+The app can play four generated test videos together for about half a minute
+and report how well your computer keeps them in step. None of your own videos
+are used. Start it from the list of cases ("Check playback on this
+computer…"), or from a terminal:
+
+    pnpm tauri build --no-bundle
+    ./target/release/plainview-app --self-test
+
+Keep the window in view while it runs. If you are trying the app on Windows or
+Linux, the printed report is the most useful thing to put in an issue: so far
+it has only been run on macOS.
+
 ## Command-line harness
 
 For acceptance checks and debugging. Add videos to a case folder, sync them and
