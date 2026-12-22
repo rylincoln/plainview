@@ -420,7 +420,7 @@ Where these differ from the task text above, these are what the code does.
 - **Hand-placed sources.** A source with a manual offset always has its own track.
 - **Timeline zero.** Taken over placed sources only. A source with no audio and no manual offset stays at 0.0 and is left out, unless another source has a manual offset: then the first source is the anchor and counts as placed.
 - **Quality along a chain.** A placement is rated no better than the placement it was linked through.
-- **Decode (Task 2).** The decode command adds `-af aresample=async=1:min_hard_comp=0.01:first_pts=0` so that sample position is the file's own time when audio starts late or has gaps, down to gaps of 0.01 s. A decode more than 0.5 s shorter than the probed duration is logged as `audio_short`.
+- **Decode (Task 2).** The decode command adds `-af aresample=async=1:first_pts=0` so that sample position is the file's own time when audio starts late or has gaps of 0.1 s or more. A decode more than 0.5 s shorter than the probed duration is logged as `audio_short`.
 - **Drift fit (Task 5).** Window lags are fitted against the window centre.
 - **Case storage (Task 7).** Ids from `case.json` are validated on open, ids are capped at 64 characters, temporary files do not follow symlinks, a save is parsed back before it replaces `case.json`, and stale derived audio is removed when an id is reused.
 - **Sources inside the case folder** are refused.
@@ -430,3 +430,4 @@ Where these differ from the task text above, these are what the code does.
 - The whole-overlap match is weighted by loudness, so two recordings can still be grouped when quiet audio in one is replaced by different audio in the other, or when a mute is shorter than about 2 s and so need not fill any of the seconds checked. Both WAVs are kept either way.
 - A source ffmpeg cannot decode fails the run until it is removed.
 - Nothing has been run on Windows or Linux.
+- Gaps in audio timestamps shorter than about 0.1 s are not filled; later audio can sit up to about 0.09 s early. A lower threshold (`min_hard_comp=0.01`) was tried and withdrawn: on real recordings it cut or padded samples wherever timestamps jittered, so two copies of one recording no longer matched each other.
