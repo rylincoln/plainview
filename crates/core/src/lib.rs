@@ -1,5 +1,6 @@
 //! Core library: places several video recordings on one shared timeline.
 
+pub mod envelope;
 pub mod error;
 pub mod fingerprint;
 pub mod media;
