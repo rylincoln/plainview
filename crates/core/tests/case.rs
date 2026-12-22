@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use plainview_core::case::{Case, LogEntry, SourceFile};
+use plainview_core::case::{Case, LogEntry, PlaybackCopy, SourceFile};
 use plainview_core::correlate::DriftWindow;
 use plainview_core::drift::DriftStatus;
 use plainview_core::media::ChannelChoice;
@@ -397,4 +397,140 @@ fn leftover_temp_files_are_replaced() {
     fs::write(dir.path().join("clip.wav.part"), "half a wave").unwrap();
     wav::write(&audio, &[1, 2, 3]).unwrap();
     assert_eq!(wav::read(&audio).unwrap(), [1, 2, 3]);
+}
+
+fn copy_of(file_name: &str) -> PlaybackCopy {
+    PlaybackCopy {
+        file_name: file_name.to_string(),
+        width: 640,
+        height: 360,
+        encoder: "test".to_string(),
+        made: "2026-01-01T00:00:00Z".to_string(),
+    }
+}
+
+#[test]
+fn a_case_without_the_newer_fields_still_opens() {
+    let (dir, c) = new_case();
+    let json = fs::read_to_string(dir.path().join("case.json")).unwrap();
+    assert!(!json.contains("playback_copies") && !json.contains("wall_clock"));
+    assert_eq!(Case::open(dir.path()).unwrap(), c);
+}
+
+#[test]
+fn wall_clock_and_playback_copy_round_trip() {
+    let (dir, mut c) = new_case();
+    c.sources.push(source("a", "/a/a.mp4"));
+    c.set_wall_clock("a", 12.5, "2024-02-29T23:59:59").unwrap();
+    c.set_playback_copy("a", copy_of("a.mp4")).unwrap();
+    c.save(dir.path()).unwrap();
+    assert_eq!(Case::open(dir.path()).unwrap(), c);
+}
+
+#[test]
+fn wall_clock_rejects_bad_input() {
+    let (_dir, mut c) = new_case();
+    c.sources.push(source("a", "/a/a.mp4"));
+    for at in [
+        "2023-02-29T00:00:00",
+        "2024-13-01T00:00:00",
+        "2024-01-01T24:00:00",
+        "2024-01-01 00:00:00",
+        "2024-01-01T00:00:00Z",
+        "",
+    ] {
+        assert!(
+            matches!(c.set_wall_clock("a", 0.0, at), Err(Error::BadCase(_))),
+            "{at}"
+        );
+    }
+    assert!(matches!(
+        c.set_wall_clock("a", -1.0, "2024-01-01T00:00:00"),
+        Err(Error::BadCase(_))
+    ));
+    assert!(matches!(
+        c.set_wall_clock("a", f64::NAN, "2024-01-01T00:00:00"),
+        Err(Error::BadCase(_))
+    ));
+    assert!(matches!(
+        c.set_wall_clock("b", 0.0, "2024-01-01T00:00:00"),
+        Err(Error::BadCase(_))
+    ));
+    assert!(c.wall_clock.is_none());
+}
+
+#[test]
+fn playback_copy_name_must_be_the_id_and_an_extension() {
+    let (dir, mut c) = new_case();
+    c.sources.push(source("a", "/a/a.mp4"));
+    for name in [
+        "b.mp4", "a", "a.", "a.MP4", "../a.mp4", "a.mp4/x", "a.b.mp4",
+    ] {
+        assert!(
+            matches!(
+                c.set_playback_copy("a", copy_of(name)),
+                Err(Error::BadCase(_))
+            ),
+            "{name}"
+        );
+    }
+    assert!(matches!(
+        c.set_playback_copy("b", copy_of("b.mp4")),
+        Err(Error::BadCase(_))
+    ));
+
+    // One written into the file by hand is caught on open.
+    c.set_playback_copy("a", copy_of("a.mp4")).unwrap();
+    c.save(dir.path()).unwrap();
+    let path = dir.path().join("case.json");
+    let json = fs::read_to_string(&path)
+        .unwrap()
+        .replace("\"a.mp4\"", "\"../a.mp4\"");
+    fs::write(&path, json).unwrap();
+    assert!(matches!(Case::open(dir.path()), Err(Error::BadCase(_))));
+}
+
+#[test]
+fn remove_clears_playback_copy_and_its_wall_clock() {
+    let (_dir, mut c) = new_case();
+    c.sources.push(source("a", "/a/a.mp4"));
+    c.sources.push(source("b", "/a/b.mp4"));
+    c.set_playback_copy("a", copy_of("a.mp4")).unwrap();
+    c.set_wall_clock("b", 1.0, "2024-01-01T00:00:00").unwrap();
+
+    assert!(c.remove_source("a"));
+    assert!(c.playback_copies.is_empty());
+    assert!(c.wall_clock.is_some());
+    assert!(c.remove_source("b"));
+    assert!(c.wall_clock.is_none());
+}
+
+#[test]
+fn remove_playback_deletes_only_that_source_files() {
+    let (dir, mut c) = new_case();
+    c.sources.push(source("a", "/a/a.mp4"));
+    c.sources.push(source("a-2", "/b/a.mp4"));
+    c.set_playback_copy("a", copy_of("a.mp4")).unwrap();
+    c.set_playback_copy("a-2", copy_of("a-2.mp4")).unwrap();
+    let folder = dir.path().join("derived").join("playback");
+    fs::create_dir_all(&folder).unwrap();
+    for name in ["a.mp4", "a.webm.part", "a-2.mp4"] {
+        fs::write(folder.join(name), b"x").unwrap();
+    }
+
+    c.remove_playback(dir.path(), "a").unwrap();
+    assert_eq!(c.playback_copies.keys().collect::<Vec<_>>(), ["a-2"]);
+    assert_eq!(
+        Case::playback_path(dir.path(), "a-2.mp4"),
+        folder.join("a-2.mp4")
+    );
+    let left: Vec<_> = fs::read_dir(&folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["a-2.mp4"]);
+
+    // With no folder there is nothing to delete.
+    let (empty, mut c) = new_case();
+    c.remove_playback(empty.path(), "a").unwrap();
 }

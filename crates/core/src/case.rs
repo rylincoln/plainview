@@ -44,6 +44,31 @@ pub struct LogEntry {
     pub detail: String,
 }
 
+/// A copy of a source made for playback, kept in `derived/playback`. It is
+/// only ever shown; times and fingerprints refer to the source.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlaybackCopy {
+    /// The source id, a dot and an extension.
+    pub file_name: String,
+    pub width: u32,
+    pub height: u32,
+    /// The ffmpeg encoder that made it.
+    pub encoder: String,
+    /// RFC 3339 UTC.
+    pub made: String,
+}
+
+/// The clock time read off one frame of one source.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WallClock {
+    pub source_id: String,
+    /// Seconds into that source's own file.
+    pub local_s: f64,
+    /// The time shown there, as `YYYY-MM-DDTHH:MM:SS`, in whatever zone the
+    /// recorder was set to.
+    pub at: String,
+}
+
 /// The contents of `case.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Case {
@@ -57,6 +82,11 @@ pub struct Case {
     /// Hand-set starts by source id, in seconds after the first source's
     /// start; may be negative.
     pub manual_offsets: BTreeMap<String, f64>,
+    /// Playback copies by source id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub playback_copies: BTreeMap<String, PlaybackCopy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_clock: Option<WallClock>,
     pub log: Vec<LogEntry>,
 }
 
@@ -78,6 +108,8 @@ impl Case {
             sources: Vec::new(),
             sync: None,
             manual_offsets: BTreeMap::new(),
+            playback_copies: BTreeMap::new(),
+            wall_clock: None,
             log: Vec::new(),
         };
         case.save(dir)?;
@@ -107,6 +139,20 @@ impl Case {
         // Ids become file names, so one such as `../x` must not get in.
         if let Some(id) = case.ids().find(|id| !is_valid_id(id)) {
             return Err(bad(format!("invalid source id {id:?}")));
+        }
+        // These become paths inside the case folder too.
+        for (id, copy) in &case.playback_copies {
+            if !is_copy_name(&copy.file_name, id) {
+                return Err(bad(format!(
+                    "invalid playback file name {:?}",
+                    copy.file_name
+                )));
+            }
+        }
+        if let Some(clock) = &case.wall_clock {
+            if !is_clock_time(&clock.at) {
+                return Err(bad(format!("invalid clock time {:?}", clock.at)));
+            }
         }
         Ok(case)
     }
@@ -166,8 +212,57 @@ impl Case {
         }
         self.sources.retain(|s| s.id != id);
         self.manual_offsets.remove(id);
+        self.playback_copies.remove(id);
+        if self.wall_clock.as_ref().is_some_and(|c| c.source_id == id) {
+            self.wall_clock = None;
+        }
         self.sync = None;
         true
+    }
+
+    /// Records the clock time `at` (`YYYY-MM-DDTHH:MM:SS`) shown `local_s`
+    /// seconds into a source, in place of any earlier reading.
+    pub fn set_wall_clock(&mut self, id: &str, local_s: f64, at: &str) -> Result<()> {
+        if !self.has_source(id) {
+            return Err(Error::BadCase(format!("no source with id {id}")));
+        }
+        if !local_s.is_finite() || local_s < 0.0 {
+            return Err(Error::BadCase(format!(
+                "{local_s} is not a position in {id}"
+            )));
+        }
+        if !is_clock_time(at) {
+            return Err(Error::BadCase(format!(
+                "{at:?} is not a time written as YYYY-MM-DDTHH:MM:SS"
+            )));
+        }
+        self.wall_clock = Some(WallClock {
+            source_id: id.to_string(),
+            local_s,
+            at: at.to_string(),
+        });
+        Ok(())
+    }
+
+    /// Records the playback copy of a source, which is expected at
+    /// [`Case::playback_path`] with the same extension.
+    pub fn set_playback_copy(&mut self, id: &str, copy: PlaybackCopy) -> Result<()> {
+        if !self.has_source(id) {
+            return Err(Error::BadCase(format!("no source with id {id}")));
+        }
+        if !is_copy_name(&copy.file_name, id) {
+            return Err(Error::BadCase(format!(
+                "invalid playback file name {:?}",
+                copy.file_name
+            )));
+        }
+        self.playback_copies.insert(id.to_string(), copy);
+        Ok(())
+    }
+
+    /// Where a playback copy named `file_name` is kept.
+    pub fn playback_path(dir: &Path, file_name: &str) -> PathBuf {
+        dir.join("derived").join("playback").join(file_name)
     }
 
     /// Places a source by hand, `offset_s` seconds after the first source's
@@ -194,6 +289,27 @@ impl Case {
             .join(format!("{source_id}.wav"))
     }
 
+    /// Deletes every playback copy of a source in `dir`, finished or not, and
+    /// forgets the one on record.
+    pub fn remove_playback(&mut self, dir: &Path, id: &str) -> Result<()> {
+        self.playback_copies.remove(id);
+        let folder = dir.join("derived").join("playback");
+        let entries = match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(io_error(&folder, e)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|e| io_error(&folder, e))?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if is_copy_name(name.strip_suffix(".part").unwrap_or(&name), id) {
+                remove_if_present(&entry.path())?;
+            }
+        }
+        Ok(())
+    }
+
     fn has_source(&self, id: &str) -> bool {
         self.sources.iter().any(|s| s.id == id)
     }
@@ -217,6 +333,8 @@ impl Case {
             .iter()
             .map(|s| &s.id)
             .chain(self.manual_offsets.keys())
+            .chain(self.playback_copies.keys())
+            .chain(self.wall_clock.iter().map(|c| &c.source_id))
             .chain(synced)
     }
 }
@@ -227,6 +345,44 @@ fn is_valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Whether `name` is `id`, a dot and a short extension.
+fn is_copy_name(name: &str, id: &str) -> bool {
+    let extension = name
+        .strip_prefix(id)
+        .and_then(|rest| rest.strip_prefix('.'));
+    extension.is_some_and(|e| {
+        (1..=8).contains(&e.len())
+            && e.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    })
+}
+
+/// Whether `at` is a real date and time written as `YYYY-MM-DDTHH:MM:SS`.
+fn is_clock_time(at: &str) -> bool {
+    let b = at.as_bytes();
+    let shaped = b.len() == 19
+        && b.iter().enumerate().all(|(i, &c)| match i {
+            4 | 7 => c == b'-',
+            10 => c == b'T',
+            13 | 16 => c == b':',
+            _ => c.is_ascii_digit(),
+        });
+    if !shaped {
+        return false;
+    }
+    let n = |range: std::ops::Range<usize>| at[range].parse::<u32>().unwrap_or(u32::MAX);
+    let (year, month, day) = (n(0..4), n(5..7), n(8..10));
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => return false,
+    };
+    (1..=days).contains(&day) && n(11..13) < 24 && n(14..16) < 60 && n(17..19) < 60
 }
 
 /// Creates a new file at `path` in place of whatever is there. A symlink is

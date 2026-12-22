@@ -21,4 +21,7 @@ pub enum Error {
 
     #[error("no source files")]
     NoSources,
+
+    #[error("stopped before it finished")]
+    Cancelled,
 }

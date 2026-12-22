@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::{self, Metadata};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 
 use crate::case::{
@@ -58,6 +59,20 @@ pub fn import_and_sync(
     tools: &Tools,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Case> {
+    import_and_sync_until(case_dir, add, tools, progress, &AtomicBool::new(false))
+}
+
+/// [`import_and_sync`], given up with [`Error::Cancelled`] once `cancel` is
+/// set. It is looked at before each source is fingerprinted or decoded and
+/// before the sync, so the step under way is finished first. What was done
+/// stays, and a later call carries on from there.
+pub fn import_and_sync_until(
+    case_dir: &Path,
+    add: &[PathBuf],
+    tools: &Tools,
+    progress: &mut dyn FnMut(Progress),
+    cancel: &AtomicBool,
+) -> Result<Case> {
     let mut case = open_or_create(case_dir)?;
     add_sources(&mut case, case_dir, add, tools)?;
     if case.sources.is_empty() {
@@ -66,16 +81,17 @@ pub fn import_and_sync(
 
     // What a stage finished before failing is logged too.
     let mut done = Vec::new();
-    let outcome = fingerprint_sources(&mut case, case_dir, tools, progress, &mut done);
+    let outcome = fingerprint_sources(&mut case, case_dir, tools, progress, cancel, &mut done);
     log_stage(&mut case, case_dir, "fingerprint", &done)?;
     outcome?;
 
     let mut done = Vec::new();
-    let outcome = decode_sources(&mut case, case_dir, tools, progress, &mut done);
+    let outcome = decode_sources(&mut case, case_dir, tools, progress, cancel, &mut done);
     log_stage(&mut case, case_dir, "decode", &done)?;
     let envelopes = outcome?;
 
     if case.sync.is_none() {
+        check(cancel)?;
         progress(sync_progress(0));
         case.sync = Some(sync_sources(&case, case_dir, &envelopes)?);
         let ids: Vec<String> = case.sources.iter().map(|s| s.id.clone()).collect();
@@ -83,6 +99,13 @@ pub fn import_and_sync(
         progress(sync_progress(1));
     }
     Ok(case)
+}
+
+fn check(cancel: &AtomicBool) -> Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    Ok(())
 }
 
 fn sync_progress(done: u64) -> Progress<'static> {
@@ -137,6 +160,7 @@ fn add_sources(case: &mut Case, dir: &Path, add: &[PathBuf], tools: &Tools) -> R
         let id = case.new_source_id(&path);
         // A removed source may have had this id and left its audio behind.
         remove_audio(dir, &id)?;
+        case.remove_playback(dir, &id)?;
         case.sources.push(SourceFile {
             id,
             file_name: path
@@ -167,6 +191,7 @@ fn fingerprint_sources(
     dir: &Path,
     tools: &Tools,
     progress: &mut dyn FnMut(Progress),
+    cancel: &AtomicBool,
     done: &mut Vec<String>,
 ) -> Result<()> {
     for i in 0..case.sources.len() {
@@ -178,6 +203,7 @@ fn fingerprint_sources(
         if looks_same && !old.sha256.is_empty() {
             continue;
         }
+        check(cancel)?;
 
         let sha256 = sha256_file(&old.path, &mut |done, total| {
             progress(Progress {
@@ -205,6 +231,9 @@ fn fingerprint_sources(
             // Gone before the new fingerprint is saved, so that the two can
             // never be taken to belong together.
             remove_audio(dir, &old.id)?;
+            let id = old.id.clone();
+            case.remove_playback(dir, &id)?;
+            let old = &case.sources[i];
             if !old.sha256.is_empty() {
                 let detail = format!("{}: sha256 {} -> {}", old.id, old.sha256, new.sha256);
                 case.log.push(log_entry("source_changed", detail));
@@ -225,6 +254,7 @@ fn decode_sources(
     dir: &Path,
     tools: &Tools,
     progress: &mut dyn FnMut(Progress),
+    cancel: &AtomicBool,
     done: &mut Vec<String>,
 ) -> Result<Vec<Vec<f32>>> {
     let syncing = case.sync.is_none();
@@ -235,6 +265,7 @@ fn decode_sources(
         let samples = if !case.sources[i].has_audio {
             Vec::new()
         } else if !path.try_exists().map_err(|e| io_error(&path, e))? {
+            check(cancel)?;
             let mut report = |done| {
                 progress(Progress {
                     stage: Stage::Decode,

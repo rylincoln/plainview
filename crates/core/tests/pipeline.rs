@@ -2,13 +2,14 @@ mod common;
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use common::{make_media, noise, AudioKind, MediaSpec};
 use plainview_core::case::Case;
 use plainview_core::fingerprint::sha256_file;
 use plainview_core::media::Tools;
-use plainview_core::pipeline::{import_and_sync, Progress, Stage};
+use plainview_core::pipeline::{import_and_sync, import_and_sync_until, Progress, Stage};
 use plainview_core::sync::{Placement, SyncQuality};
 use plainview_core::{wav, Error, Result, SR};
 use tempfile::{tempdir, TempDir};
@@ -659,4 +660,89 @@ fn reused_id_never_gets_the_old_audio() {
     assert_offsets(&case, &[("other", 0.0), ("cam", 5.0)]);
     assert!(stages(&steps, Stage::Decode).contains(&"cam"));
     assert!(!s.part("cam").exists());
+}
+
+#[test]
+fn cancelled_run_keeps_its_work_and_resumes() {
+    let s = Setup::new();
+    let clips = [s.clip("a.mp4", 0.0), s.clip("b.mp4", 0.5)];
+    let tools = Tools::locate(None).expect("ffmpeg and ffprobe on PATH");
+
+    // Stopped as the first decode ends: the second is never started.
+    let cancel = AtomicBool::new(false);
+    let mut stages = Vec::new();
+    let result = import_and_sync_until(
+        &s.case_dir(),
+        &clips,
+        &tools,
+        &mut |p: Progress| {
+            stages.push(p.stage);
+            if p.stage == Stage::Decode && p.done == 1 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        },
+        &cancel,
+    );
+    assert!(matches!(result, Err(Error::Cancelled)));
+    assert!(!stages.contains(&Stage::Sync));
+    assert!(s.audio("a").exists() && !s.audio("b").exists());
+    let saved = Case::open(&s.case_dir()).unwrap();
+    assert_eq!(saved.sources.len(), 2);
+    assert!(saved.sync.is_none());
+
+    let (result, steps) = s.run(&[]);
+    assert_eq!(result.unwrap().sync.unwrap().placements.len(), 2);
+    assert!(steps.iter().all(|(stage, ..)| *stage != Stage::Fingerprint));
+    let decoded: Vec<_> = steps
+        .iter()
+        .filter(|(stage, ..)| *stage == Stage::Decode)
+        .map(|(_, id, ..)| id.clone().unwrap())
+        .collect();
+    assert_eq!(decoded, ["b", "b"]);
+}
+
+#[test]
+fn cancelled_before_it_starts_fingerprints_nothing() {
+    let s = Setup::new();
+    let clips = [s.clip("a.mp4", 0.0)];
+    let tools = Tools::locate(None).expect("ffmpeg and ffprobe on PATH");
+    let mut calls = 0;
+    let result = import_and_sync_until(
+        &s.case_dir(),
+        &clips,
+        &tools,
+        &mut |_| calls += 1,
+        &AtomicBool::new(true),
+    );
+    assert!(matches!(result, Err(Error::Cancelled)));
+    assert_eq!(calls, 0);
+    assert_eq!(Case::open(&s.case_dir()).unwrap().sources[0].sha256, "");
+}
+
+#[test]
+fn changed_source_loses_its_playback_copy() {
+    let s = Setup::new();
+    let a = s.clip("a.mp4", 0.0);
+    let mut case = s.sync(std::slice::from_ref(&a));
+    let copy = Case::playback_path(&s.case_dir(), "a.mp4");
+    fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    fs::write(&copy, b"x").unwrap();
+    case.set_playback_copy(
+        "a",
+        plainview_core::case::PlaybackCopy {
+            file_name: "a.mp4".into(),
+            width: 1,
+            height: 1,
+            encoder: "test".into(),
+            made: "2026-01-01T00:00:00Z".into(),
+        },
+    )
+    .unwrap();
+    case.save(&s.case_dir()).unwrap();
+
+    let other = s.clip("other.mp4", 3.0);
+    fs::copy(&other, &a).unwrap();
+    let case = s.sync(&[]);
+    assert!(case.playback_copies.is_empty());
+    assert!(!copy.exists());
 }
