@@ -3,7 +3,7 @@ mod common;
 use std::path::Path;
 
 use common::{
-    make_media, make_media_with_audio_hole, make_media_with_late_audio, quiet_with_burst,
+    make_media, make_media_with_audio_hole, make_media_with_late_audio, quiet_with_bursts,
     AudioKind, MediaSpec,
 };
 use plainview_core::media::{decode_mono, probe, ChannelChoice, Tools};
@@ -76,7 +76,7 @@ fn assert_burst_at(path: &Path, burst_s: f64) {
 fn late_audio_keeps_its_place_in_the_file() {
     let dir = tempdir().unwrap();
     let audio = dir.path().join("audio.wav");
-    wav::write(&audio, &quiet_with_burst(8.0, 5.0)).unwrap();
+    wav::write(&audio, &quiet_with_bursts(8.0, &[5.0])).unwrap();
     let path = dir.path().join("late.mp4");
     make_media_with_late_audio(&path, 10.0, &audio, 2.0);
     assert_burst_at(&path, 7.0);
@@ -86,10 +86,34 @@ fn late_audio_keeps_its_place_in_the_file() {
 fn a_hole_in_the_audio_keeps_its_length() {
     let dir = tempdir().unwrap();
     let audio = dir.path().join("audio.wav");
-    wav::write(&audio, &quiet_with_burst(10.0, 7.0)).unwrap();
+    wav::write(&audio, &quiet_with_bursts(10.0, &[7.0])).unwrap();
     let path = dir.path().join("hole.mkv");
     make_media_with_audio_hole(&path, 10.0, &audio, (3.0, 5.0));
     assert_burst_at(&path, 7.0);
+}
+
+#[test]
+fn a_small_hole_does_not_shift_what_follows() {
+    let dir = tempdir().unwrap();
+    let audio = dir.path().join("audio.wav");
+    let clicks_s: Vec<f64> = (0..10).map(|n| f64::from(n) + 0.5).collect();
+    wav::write(&audio, &quiet_with_bursts(10.0, &clicks_s)).unwrap();
+    let path = dir.path().join("small_hole.mkv");
+    // The seven packets from 3.01 s to 3.07 s.
+    make_media_with_audio_hole(&path, 10.0, &audio, (3.005, 3.075));
+
+    let samples = decode_mono(&tools(), &path).unwrap().samples;
+    let at = |s: f64| (s * f64::from(SR)) as usize;
+    let errors_s: Vec<f64> = clicks_s
+        .iter()
+        .map(|&click_s| {
+            let from = at(click_s - 0.3);
+            let near = &samples[from..at(click_s + 0.3)];
+            let loud = near.iter().position(|s| s.unsigned_abs() > 10_000);
+            (from + loud.expect("a click")) as f64 / f64::from(SR) - click_s
+        })
+        .collect();
+    assert!(errors_s.iter().all(|e| e.abs() < 0.01), "{errors_s:?}");
 }
 
 #[test]

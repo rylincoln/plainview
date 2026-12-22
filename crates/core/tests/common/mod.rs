@@ -63,15 +63,16 @@ pub fn make_media(dir: &Path, name: &str, spec: MediaSpec) -> PathBuf {
     path
 }
 
-/// Quiet audio with a loud burst that lasts from `burst_s` to 0.2 s later.
+/// Quiet audio with a loud burst that lasts 0.2 s at each of `bursts_s`.
 #[allow(dead_code)]
-pub fn quiet_with_burst(seconds: f64, burst_s: f64) -> Vec<i16> {
+pub fn quiet_with_bursts(seconds: f64, bursts_s: &[f64]) -> Vec<i16> {
     let mut rng = StdRng::seed_from_u64(5);
     let at = |s: f64| (s * f64::from(SR)) as usize;
-    let burst = at(burst_s)..at(burst_s + 0.2);
+    let bursts: Vec<_> = bursts_s.iter().map(|&s| at(s)..at(s + 0.2)).collect();
     (0..at(seconds))
         .map(|i| {
-            let level = if burst.contains(&i) { 25_000 } else { 100 };
+            let loud = bursts.iter().any(|b| b.contains(&i));
+            let level = if loud { 25_000 } else { 100 };
             rng.random_range(-level..=level)
         })
         .collect()
@@ -90,6 +91,7 @@ pub fn make_media_with_late_audio(path: &Path, seconds: f64, wav: &Path, delay_s
 
 /// Writes a video of `seconds` with `wav` as its audio, except that the audio
 /// between `hole_s.0` and `hole_s.1` is missing: no packets cover that time.
+/// What goes is whole packets of 10 ms, those that start inside the hole.
 /// The container must be able to hold PCM, as Matroska does.
 #[allow(dead_code)]
 pub fn make_media_with_audio_hole(path: &Path, seconds: f64, wav: &Path, hole_s: (f64, f64)) {
@@ -98,8 +100,10 @@ pub fn make_media_with_audio_hole(path: &Path, seconds: f64, wav: &Path, hole_s:
             .arg(wav)
             .arg("-af")
             .arg(format!(
-                "aselect='not(between(t,{},{}))'",
-                hole_s.0, hole_s.1
+                "asetnsamples=n={}:p=0,aselect='not(between(t,{},{}))'",
+                SR / 100,
+                hole_s.0,
+                hole_s.1
             ))
             .args(["-c:a", "pcm_s16le"]);
     });

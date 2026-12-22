@@ -17,8 +17,10 @@ const RMS_STRIDE: usize = 7;
 
 /// Filter that puts silence where the audio's timestamps leave a gap, whether
 /// before it starts or inside it. Without it, everything after a gap would sit
-/// too early, since a sample's index is taken as its time in the file.
-const KEEP_TIMESTAMPS: &str = "aresample=async=1:first_pts=0";
+/// too early, since a sample's index is taken as its time in the file. The
+/// `min_hard_comp` is the shortest gap, in seconds, that is filled; ffmpeg's
+/// default of 0.1 would let smaller ones add up to that much error.
+const KEEP_TIMESTAMPS: &str = "aresample=async=1:min_hard_comp=0.01:first_pts=0";
 
 /// Paths of the external programs.
 #[derive(Debug, Clone)]
