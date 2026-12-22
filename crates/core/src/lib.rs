@@ -8,6 +8,7 @@ pub mod error;
 pub mod fingerprint;
 pub mod media;
 pub mod pipeline;
+pub mod playback;
 pub mod sync;
 pub mod wav;
 

@@ -156,7 +156,7 @@ pub fn decode_mono(tools: &Tools, path: &Path) -> Result<Decoded> {
 
 /// Marks `path` as a local file, so that a name such as `take:1.mp4` or a URL
 /// is never treated as a protocol.
-fn input_arg(path: &Path) -> OsString {
+pub(crate) fn input_arg(path: &Path) -> OsString {
     let mut arg = OsString::from("file:");
     arg.push(path);
     arg
