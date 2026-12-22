@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 
+use crate::case::{create_fresh, io_error};
 use crate::{Error, Result, SR};
 
 const SPEC: WavSpec = WavSpec {
@@ -23,11 +24,9 @@ pub fn write(path: &Path, samples: &[i16]) -> Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent).map_err(|e| io_error(parent, e))?;
     }
-    let mut part = OsString::from(path);
-    part.push(".part");
-    let part = PathBuf::from(part);
+    let part = part_path(path);
 
-    let file = File::create(&part).map_err(|e| io_error(&part, e))?;
+    let file = create_fresh(&part)?;
     let mut buffered = BufWriter::new(file);
     let mut writer = WavWriter::new(&mut buffered, SPEC).map_err(|e| wav_error(&part, e))?;
     for &sample in samples {
@@ -45,6 +44,13 @@ pub fn write(path: &Path, samples: &[i16]) -> Result<()> {
     drop(buffered);
 
     fs::rename(&part, path).map_err(|e| io_error(path, e))
+}
+
+/// Where [`write`] keeps the audio for `path` until it is complete.
+pub(crate) fn part_path(path: &Path) -> PathBuf {
+    let mut part = OsString::from(path);
+    part.push(".part");
+    PathBuf::from(part)
 }
 
 /// Reads a file written by [`write`]. Any other format is [`Error::BadCase`].
@@ -69,13 +75,6 @@ pub fn read(path: &Path) -> Result<Vec<i16>> {
         .samples::<i16>()
         .collect::<hound::Result<Vec<i16>>>()
         .map_err(|e| wav_error(path, e))
-}
-
-fn io_error(path: &Path, source: std::io::Error) -> Error {
-    Error::Io {
-        path: path.to_path_buf(),
-        source,
-    }
 }
 
 fn wav_error(path: &Path, error: hound::Error) -> Error {

@@ -8,16 +8,18 @@ use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 
 #[allow(dead_code)]
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum AudioKind {
     Noise,
     LeftOnlyNoise,
     RightOnlyNoise,
     None,
+    /// The given WAV from this many seconds in; it must reach to the clip's end.
+    FromWav(PathBuf, f64),
 }
 
 #[allow(dead_code)]
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct MediaSpec {
     pub seconds: f64,
     pub audio: AudioKind,
@@ -31,18 +33,27 @@ pub fn make_media(dir: &Path, name: &str, spec: MediaSpec) -> PathBuf {
     let mut cmd = Command::new("ffmpeg");
     cmd.args(["-v", "error", "-y", "-f", "lavfi", "-i"])
         .arg(format!("testsrc=size=160x120:rate=10:duration={seconds}"));
-    let pan = match spec.audio {
-        AudioKind::Noise | AudioKind::None => None,
-        AudioKind::LeftOnlyNoise => Some("pan=stereo|c0=c0|c1=0*c0"),
-        AudioKind::RightOnlyNoise => Some("pan=stereo|c0=0*c0|c1=c0"),
-    };
-    if !matches!(spec.audio, AudioKind::None) {
-        cmd.args(["-f", "lavfi", "-i"]).arg(format!(
-            "anoisesrc=amplitude=0.3:seed=1:sample_rate=48000:duration={seconds}"
-        ));
+    match &spec.audio {
+        AudioKind::None => {}
+        AudioKind::FromWav(wav, start_s) => {
+            cmd.args(["-ss", &start_s.to_string(), "-t", &seconds.to_string()])
+                .arg("-i")
+                .arg(wav);
+        }
+        AudioKind::Noise | AudioKind::LeftOnlyNoise | AudioKind::RightOnlyNoise => {
+            cmd.args(["-f", "lavfi", "-i"]).arg(format!(
+                "anoisesrc=amplitude=0.3:seed=1:sample_rate=48000:duration={seconds}"
+            ));
+        }
     }
-    if let Some(pan) = pan {
-        cmd.args(["-af", pan]);
+    match &spec.audio {
+        AudioKind::LeftOnlyNoise => {
+            cmd.args(["-af", "pan=stereo|c0=c0|c1=0*c0"]);
+        }
+        AudioKind::RightOnlyNoise => {
+            cmd.args(["-af", "pan=stereo|c0=0*c0|c1=c0"]);
+        }
+        _ => {}
     }
     cmd.args(["-c:v", "mpeg4", "-c:a", "aac"]).arg(&path);
     let status = cmd.status().expect("run ffmpeg");

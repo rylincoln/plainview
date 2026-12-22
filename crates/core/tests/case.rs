@@ -273,3 +273,73 @@ fn case_json_is_pretty_and_stable() {
     assert!(text.ends_with("}\n"));
     assert!(text.contains("\"manual_offsets\": {\n    \"a\": 1.5,\n    \"b\": 1.5,"));
 }
+
+#[test]
+fn open_rejects_unsafe_ids() {
+    let (dir, mut case) = new_case();
+    case.sources.push(source("cam-1", "/a/cam.mp4"));
+    case.set_manual_offset("cam-1", 1.5).unwrap();
+    case.sync = Some(sync_of("cam-1"));
+    case.save(dir.path()).unwrap();
+    assert_eq!(Case::open(dir.path()).unwrap(), case);
+
+    let json = dir.path().join("case.json");
+    let good: serde_json::Value = serde_json::from_slice(&fs::read(&json).unwrap()).unwrap();
+    for pointer in [
+        "/sources/0/id",
+        "/sync/reference_id",
+        "/sync/placements/0/source_id",
+        "/sync/placements/0/synced_via",
+        "/sync/placements/0/track_id",
+        "/sync/tracks/0/id",
+        "/sync/tracks/0/source_ids/0",
+    ] {
+        for id in ["../../x", "", "Cam", "a.b", "a\\b", "é"] {
+            let mut bad = good.clone();
+            *bad.pointer_mut(pointer).unwrap() = id.into();
+            fs::write(&json, bad.to_string()).unwrap();
+            let message = assert_bad_case(Case::open(dir.path()));
+            assert!(message.contains("source id"), "{pointer} {id}: {message}");
+        }
+    }
+
+    let mut bad = good.clone();
+    bad["manual_offsets"] = serde_json::json!({ "../../x": 1.0 });
+    fs::write(&json, bad.to_string()).unwrap();
+    assert_bad_case(Case::open(dir.path()));
+}
+
+#[cfg(unix)]
+#[test]
+fn temp_files_do_not_follow_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let (dir, case) = new_case();
+    let victim = dir.path().join("victim");
+    fs::write(&victim, "precious").unwrap();
+
+    symlink(&victim, dir.path().join("case.json.tmp")).unwrap();
+    case.save(dir.path()).unwrap();
+    assert_eq!(fs::read(&victim).unwrap(), b"precious");
+    assert_eq!(Case::open(dir.path()).unwrap(), case);
+
+    let audio = dir.path().join("clip.wav");
+    symlink(&victim, dir.path().join("clip.wav.part")).unwrap();
+    wav::write(&audio, &[1, 2, 3]).unwrap();
+    assert_eq!(fs::read(&victim).unwrap(), b"precious");
+    assert_eq!(wav::read(&audio).unwrap(), [1, 2, 3]);
+    assert!(!fs::symlink_metadata(&audio).unwrap().is_symlink());
+}
+
+#[test]
+fn leftover_temp_files_are_replaced() {
+    let (dir, case) = new_case();
+    fs::write(dir.path().join("case.json.tmp"), "half a ca").unwrap();
+    case.save(dir.path()).unwrap();
+    assert_eq!(Case::open(dir.path()).unwrap(), case);
+
+    let audio = dir.path().join("clip.wav");
+    fs::write(dir.path().join("clip.wav.part"), "half a wave").unwrap();
+    wav::write(&audio, &[1, 2, 3]).unwrap();
+    assert_eq!(wav::read(&audio).unwrap(), [1, 2, 3]);
+}

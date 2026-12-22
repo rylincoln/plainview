@@ -1,0 +1,483 @@
+mod common;
+
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use common::{make_media, AudioKind, MediaSpec};
+use plainview_core::case::Case;
+use plainview_core::fingerprint::sha256_file;
+use plainview_core::media::Tools;
+use plainview_core::pipeline::{import_and_sync, Progress, Stage};
+use plainview_core::sync::{Placement, SyncQuality};
+use plainview_core::{wav, Error, Result, SR};
+use rand::rngs::StdRng;
+use rand::{RngExt, SeedableRng};
+use tempfile::{tempdir, TempDir};
+
+const CLIP_S: f64 = 90.0;
+
+/// One progress call: stage, source id, done, total.
+type Step = (Stage, Option<String>, u64, u64);
+
+/// Clips of one 120 s event, and the case made from them.
+struct Setup {
+    root: TempDir,
+    event: PathBuf,
+}
+
+impl Setup {
+    fn new() -> Self {
+        let root = tempdir().unwrap();
+        let event = root.path().join("event.wav");
+        wav::write(&event, &noise(120)).unwrap();
+        Self { root, event }
+    }
+
+    fn case_dir(&self) -> PathBuf {
+        self.root.path().join("My case")
+    }
+
+    /// A clip of the event that starts `start_s` into it.
+    fn clip(&self, name: &str, start_s: f64) -> PathBuf {
+        self.clip_of(
+            name,
+            CLIP_S,
+            AudioKind::FromWav(self.event.clone(), start_s),
+        )
+    }
+
+    fn clip_of(&self, name: &str, seconds: f64, audio: AudioKind) -> PathBuf {
+        let path = self.root.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        make_media(self.root.path(), name, MediaSpec { seconds, audio })
+    }
+
+    fn run(&self, add: &[PathBuf]) -> (Result<Case>, Vec<Step>) {
+        let tools = Tools::locate(None).expect("ffmpeg and ffprobe on PATH");
+        let mut steps = Vec::new();
+        let result = import_and_sync(&self.case_dir(), add, &tools, &mut |p: Progress| {
+            steps.push((p.stage, p.source_id.map(str::to_string), p.done, p.total));
+        });
+        (result, steps)
+    }
+
+    fn sync(&self, add: &[PathBuf]) -> Case {
+        self.run(add).0.unwrap()
+    }
+
+    fn json(&self) -> PathBuf {
+        self.case_dir().join("case.json")
+    }
+
+    fn audio(&self, id: &str) -> PathBuf {
+        Case::audio_path(&self.case_dir(), id)
+    }
+
+    fn part(&self, id: &str) -> PathBuf {
+        self.audio(id).with_extension("wav.part")
+    }
+}
+
+/// Loud white noise whose level wanders from one tenth of a second to the next.
+fn noise(seconds: usize) -> Vec<i16> {
+    let mut rng = StdRng::seed_from_u64(7);
+    let step = SR as usize / 10;
+    let levels: Vec<f64> = (0..=seconds * 10)
+        .map(|_| 500.0 + 19_500.0 * rng.random::<f64>().powi(2))
+        .collect();
+    (0..seconds * SR as usize)
+        .map(|i| {
+            let (at, between) = (i / step, (i % step) as f64 / step as f64);
+            let level = levels[at] + (levels[at + 1] - levels[at]) * between;
+            (level * (2.0 * rng.random::<f64>() - 1.0)) as i16
+        })
+        .collect()
+}
+
+fn placement<'a>(case: &'a Case, id: &str) -> &'a Placement {
+    let sync = case.sync.as_ref().expect("a synced case");
+    sync.placements.iter().find(|p| p.source_id == id).unwrap()
+}
+
+fn assert_offsets(case: &Case, expected: &[(&str, f64)]) {
+    let sync = case.sync.as_ref().expect("a synced case");
+    assert_eq!(sync.placements.len(), expected.len());
+    for (p, &(id, offset_s)) in sync.placements.iter().zip(expected) {
+        assert_eq!(p.source_id, id);
+        assert!((p.offset_s - offset_s).abs() < 0.03, "{id}: {}", p.offset_s);
+    }
+}
+
+fn stages(steps: &[Step], stage: Stage) -> Vec<&str> {
+    let mut ids: Vec<&str> = steps
+        .iter()
+        .filter(|s| s.0 == stage)
+        .map(|s| s.1.as_deref().unwrap_or(""))
+        .collect();
+    ids.dedup();
+    ids
+}
+
+fn actions(case: &Case) -> Vec<&str> {
+    case.log.iter().map(|e| e.action.as_str()).collect()
+}
+
+fn sha256(path: &Path) -> String {
+    sha256_file(path, &mut |_, _| {}).unwrap()
+}
+
+fn modified(path: &Path) -> SystemTime {
+    fs::metadata(path).unwrap().modified().unwrap()
+}
+
+#[test]
+fn syncs_three_clips() {
+    let s = Setup::new();
+    let clips = [
+        s.clip("a.mp4", 0.0),
+        s.clip("b.mp4", 0.5),
+        s.clip("c.mp4", 20.0),
+    ];
+    let (result, steps) = s.run(&clips);
+    let case = result.unwrap();
+
+    assert_eq!(case.name, "My case");
+    assert_offsets(&case, &[("a", 0.0), ("b", 0.5), ("c", 20.0)]);
+    let sync = case.sync.as_ref().unwrap();
+    assert_eq!(sync.reference_id, "a");
+    assert!(sync
+        .placements
+        .iter()
+        .all(|p| p.quality == SyncQuality::Good));
+    for (source, clip) in case.sources.iter().zip(&clips) {
+        assert_eq!(source.sha256.len(), 64);
+        assert!(source.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(source.path, clip.canonicalize().unwrap());
+        assert_eq!(
+            source.file_name,
+            clip.file_name().unwrap().to_str().unwrap()
+        );
+        assert_eq!(source.size_bytes, fs::metadata(clip).unwrap().len());
+        assert_eq!((source.width, source.height), (160, 120));
+        assert!((source.duration_s - CLIP_S).abs() < 0.2);
+        assert!(source.has_audio);
+    }
+    assert_eq!(Case::open(&s.case_dir()).unwrap(), case);
+
+    assert_eq!(actions(&case), ["fingerprint", "decode", "sync"]);
+    for entry in &case.log {
+        assert_eq!(entry.app_version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(entry.at.len(), "1970-01-01T00:00:00Z".len());
+    }
+
+    assert_eq!(stages(&steps, Stage::Fingerprint), ["a", "b", "c"]);
+    let size = case.sources[0].size_bytes;
+    let last = steps
+        .iter()
+        .rfind(|p| p.0 == Stage::Fingerprint && p.1.as_deref() == Some("a"));
+    assert_eq!(last.unwrap().2, size);
+    assert_eq!(last.unwrap().3, size);
+    let decode_and_sync: Vec<Step> = steps
+        .iter()
+        .filter(|p| p.0 != Stage::Fingerprint)
+        .cloned()
+        .collect();
+    let mut expected = Vec::new();
+    for id in ["a", "b", "c"] {
+        expected.push((Stage::Decode, Some(id.to_string()), 0, 1));
+        expected.push((Stage::Decode, Some(id.to_string()), 1, 1));
+    }
+    expected.push((Stage::Sync, None, 0, 1));
+    expected.push((Stage::Sync, None, 1, 1));
+    assert_eq!(decode_and_sync, expected);
+}
+
+#[test]
+fn sources_are_untouched() {
+    let s = Setup::new();
+    let clips = [s.clip("a.mp4", 0.0), s.clip("b.mp4", 20.0)];
+    let state = || {
+        clips
+            .iter()
+            .map(|c| (fs::metadata(c).unwrap().len(), modified(c), sha256(c)))
+            .collect::<Vec<_>>()
+    };
+    let before = state();
+    s.sync(&clips);
+    assert_eq!(state(), before);
+}
+
+#[test]
+fn second_run_does_no_work() {
+    let s = Setup::new();
+    // The second clip repeats the first one's audio, so its WAV is gone.
+    let clips = [s.clip("a.mp4", 0.0), s.clip("b.mp4", 0.0)];
+    let first = s.sync(&clips);
+    let bytes = fs::read(s.json()).unwrap();
+    let written = modified(&s.json());
+
+    // Adding what is already there, under any spelling, changes nothing.
+    let respelled = s.case_dir().join("../b.mp4");
+    for add in [vec![], vec![clips[0].clone(), respelled]] {
+        let (second, steps) = s.run(&add);
+        assert_eq!(second.unwrap(), first);
+        assert!(steps.is_empty(), "{steps:?}");
+        assert_eq!(fs::read(s.json()).unwrap(), bytes);
+        assert_eq!(modified(&s.json()), written);
+    }
+}
+
+#[test]
+fn adding_a_clip_later_resyncs() {
+    let s = Setup::new();
+    let two = s.sync(&[s.clip("a.mp4", 5.0), s.clip("b.mp4", 5.5)]);
+    assert_offsets(&two, &[("a", 0.0), ("b", 0.5)]);
+
+    // The new clip starts first, which moves the others.
+    let (three, steps) = s.run(&[s.clip("c.mp4", 0.0)]);
+    let three = three.unwrap();
+    assert_offsets(&three, &[("a", 5.0), ("b", 5.5), ("c", 0.0)]);
+    assert_eq!(three.sources[..2], two.sources);
+    assert_eq!(stages(&steps, Stage::Fingerprint), ["c"]);
+    // b shares a's track, so its audio was not kept.
+    assert_eq!(stages(&steps, Stage::Decode), ["b", "c"]);
+    let sync = three.sync.unwrap();
+    assert_eq!(sync.tracks.len(), 1);
+    assert_eq!(sync.tracks[0].offset_s, sync.placements[0].offset_s);
+}
+
+#[test]
+fn partial_audio_is_redone() {
+    let s = Setup::new();
+    let clean = s.sync(&[s.clip("a.mp4", 0.0), s.clip("b.mp4", 20.0)]);
+    let audio = fs::read(s.audio("a")).unwrap();
+
+    fs::remove_file(s.audio("a")).unwrap();
+    fs::write(s.part("a"), "half a wave").unwrap();
+    let (redone, steps) = s.run(&[]);
+    let redone = redone.unwrap();
+    assert_eq!(stages(&steps, Stage::Decode), ["a"]);
+    assert!(!s.part("a").exists());
+    assert_eq!(fs::read(s.audio("a")).unwrap(), audio);
+    assert_eq!(redone.sync, clean.sync);
+    assert_eq!(redone.sources, clean.sources);
+}
+
+#[test]
+fn silent_and_audioless_clips() {
+    let s = Setup::new();
+    let zeros = s.root.path().join("zeros.wav");
+    wav::write(&zeros, &vec![0; 90 * SR as usize]).unwrap();
+    let clips = [
+        s.clip_of("mute.mp4", CLIP_S, AudioKind::None),
+        s.clip_of("silent.mp4", CLIP_S, AudioKind::FromWav(zeros, 0.0)),
+        s.clip("normal.mp4", 0.0),
+    ];
+    let case = s.sync(&clips);
+
+    assert!(!case.sources[0].has_audio && case.sources[1].has_audio);
+    for id in ["mute", "silent"] {
+        assert_eq!(placement(&case, id).quality, SyncQuality::NoAudio);
+        assert_eq!(placement(&case, id).offset_s, 0.0);
+    }
+    assert_eq!(placement(&case, "normal").quality, SyncQuality::Good);
+    assert_eq!(case.sync.as_ref().unwrap().reference_id, "normal");
+    assert!(s.run(&[]).1.is_empty());
+
+    // The same holds when the audio comes from an earlier run.
+    let mut unsynced = case.clone();
+    unsynced.sync = None;
+    unsynced.save(&s.case_dir()).unwrap();
+    let (again, steps) = s.run(&[]);
+    assert_eq!(again.unwrap().sync, case.sync);
+    assert!(stages(&steps, Stage::Decode).is_empty());
+}
+
+#[test]
+fn only_audioless_clips() {
+    let s = Setup::new();
+    let case = s.sync(&[
+        s.clip_of("a.mp4", 2.0, AudioKind::None),
+        s.clip_of("b.mp4", 2.0, AudioKind::None),
+    ]);
+    assert_offsets(&case, &[("a", 0.0), ("b", 0.0)]);
+    assert_eq!(case.sync.as_ref().unwrap().reference_id, "a");
+    assert_eq!(actions(&case), ["fingerprint", "sync"]);
+}
+
+#[test]
+fn twin_audio_is_grouped_and_extra_wav_removed() {
+    let s = Setup::new();
+    let case = s.sync(&[s.clip("a.mp4", 3.0), s.clip("b.mp4", 3.0)]);
+    let tracks = &case.sync.as_ref().unwrap().tracks;
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].id, "a");
+    assert_eq!(tracks[0].source_ids, ["a", "b"]);
+    assert_eq!(tracks[0].loudness.len(), 90);
+    assert!(s.audio("a").is_file());
+    assert!(!s.audio("b").exists());
+}
+
+#[test]
+fn manual_offset_survives_resync() {
+    let s = Setup::new();
+    let mut case = s.sync(&[s.clip("a.mp4", 0.0), s.clip("b.mp4", 20.0)]);
+    case.set_manual_offset("b", 12.5).unwrap();
+    case.save(&s.case_dir()).unwrap();
+
+    let case = s.sync(&[]);
+    let b = placement(&case, "b");
+    assert_eq!(b.offset_s, 12.5);
+    assert_eq!(b.quality, SyncQuality::Manual);
+    assert_eq!(b.rate, 1.0);
+    assert_eq!((&b.synced_via, b.confidence_z), (&None, None));
+    assert_eq!(b.track_id, "a");
+    assert_eq!(placement(&case, "a").offset_s, 0.0);
+
+    let case = s.sync(&[s.clip("c.mp4", 10.0)]);
+    assert_eq!(placement(&case, "b").offset_s, 12.5);
+    assert_eq!(placement(&case, "b").quality, SyncQuality::Manual);
+    assert!((placement(&case, "c").offset_s - 10.0).abs() < 0.03);
+}
+
+#[test]
+fn manual_offset_moves_the_timeline_start() {
+    let s = Setup::new();
+    // Solved, a starts 10 s after b.
+    let mut case = s.sync(&[s.clip("a.mp4", 10.0), s.clip("b.mp4", 0.0)]);
+    assert_offsets(&case, &[("a", 10.0), ("b", 0.0)]);
+
+    // b is moved after a, which leaves a as the earliest.
+    case.set_manual_offset("b", 4.0).unwrap();
+    case.save(&s.case_dir()).unwrap();
+    let mut case = s.sync(&[]);
+    assert_offsets(&case, &[("a", 0.0), ("b", 4.0)]);
+    assert_eq!(case.sync.as_ref().unwrap().tracks[0].offset_s, 0.0);
+
+    // And well before it.
+    case.set_manual_offset("b", -7.0).unwrap();
+    case.save(&s.case_dir()).unwrap();
+    let case = s.sync(&[]);
+    assert_offsets(&case, &[("a", 7.0), ("b", 0.0)]);
+    assert_eq!(
+        case.sync.as_ref().unwrap().tracks[0].offset_s,
+        placement(&case, "a").offset_s
+    );
+
+    // Moving the first source itself takes along what is placed after it.
+    let mut case = case;
+    case.set_manual_offset("a", 3.0).unwrap();
+    case.save(&s.case_dir()).unwrap();
+    let case = s.sync(&[]);
+    assert_offsets(&case, &[("a", 7.0), ("b", 0.0)]);
+    assert_eq!(placement(&case, "a").quality, SyncQuality::Manual);
+}
+
+#[test]
+fn no_sources_is_error() {
+    let s = Setup::new();
+    assert!(matches!(s.run(&[]).0, Err(Error::NoSources)));
+}
+
+#[test]
+fn unusable_paths_are_not_added() {
+    let s = Setup::new();
+    let good = s.clip_of("good.mp4", 2.0, AudioKind::None);
+    let missing = s.root.path().join("missing.mp4");
+    let (result, steps) = s.run(&[good.clone(), missing.clone()]);
+    assert!(matches!(result, Err(Error::Io { path, .. }) if path == missing));
+    assert!(steps.is_empty());
+
+    let text = s.root.path().join("notes.mp4");
+    fs::write(&text, "just some text\n").unwrap();
+    let (result, _) = s.run(&[good, text]);
+    assert!(matches!(result, Err(Error::ToolFailed { .. })));
+
+    assert!(Case::open(&s.case_dir()).unwrap().sources.is_empty());
+}
+
+#[test]
+fn missing_source_is_reported_and_nothing_deleted() {
+    let s = Setup::new();
+    let clip = s.clip("a.mp4", 0.0);
+    let case = s.sync(std::slice::from_ref(&clip));
+    let before = fs::read(s.json()).unwrap();
+
+    fs::rename(&clip, s.root.path().join("moved.mp4")).unwrap();
+    let (result, _) = s.run(&[]);
+    assert!(matches!(result, Err(Error::Io { path, .. }) if path == case.sources[0].path));
+    assert_eq!(fs::read(s.json()).unwrap(), before);
+    assert!(s.audio("a").is_file());
+}
+
+#[test]
+fn changed_source_is_refingerprinted() {
+    let s = Setup::new();
+    let before = s.sync(&[s.clip("a.mp4", 0.0), s.clip("b.mp4", 20.0)]);
+
+    // a now starts 5 s into the event and is shorter.
+    let audio = AudioKind::FromWav(s.event.clone(), 5.0);
+    s.clip_of("a.mp4", 70.0, audio);
+    let (after, steps) = s.run(&[]);
+    let after = after.unwrap();
+
+    assert_ne!(after.sources[0].sha256, before.sources[0].sha256);
+    assert!((after.sources[0].duration_s - 70.0).abs() < 0.2);
+    assert_eq!(after.sources[1], before.sources[1]);
+    assert_eq!(stages(&steps, Stage::Fingerprint), ["a"]);
+    assert_offsets(&after, &[("a", 0.0), ("b", 15.0)]);
+    let changed: Vec<_> = after
+        .log
+        .iter()
+        .filter(|e| e.action == "source_changed")
+        .collect();
+    assert_eq!(changed.len(), 1);
+    assert!(changed[0].detail.contains(&before.sources[0].sha256));
+    assert!(changed[0].detail.contains(&after.sources[0].sha256));
+}
+
+#[test]
+fn touched_source_keeps_its_sync() {
+    let s = Setup::new();
+    let clip = s.clip("a.mp4", 0.0);
+    let before = s.sync(std::slice::from_ref(&clip));
+    let later = modified(&clip) + Duration::from_secs(100);
+    File::options()
+        .append(true)
+        .open(&clip)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+
+    let (after, steps) = s.run(&[]);
+    let after = after.unwrap();
+    assert_eq!(
+        after.sources[0].modified_unix,
+        before.sources[0].modified_unix + 100
+    );
+    assert_eq!(after.sync, before.sync);
+    assert!(steps.iter().all(|p| p.0 == Stage::Fingerprint));
+    assert!(!actions(&after).contains(&"source_changed"));
+    assert!(s.run(&[]).1.is_empty());
+}
+
+#[test]
+fn reused_id_never_gets_the_old_audio() {
+    let s = Setup::new();
+    let old = s.clip("one/cam.mp4", 20.0);
+    let other = s.clip("other.mp4", 0.0);
+    // The old clip comes first, so that its WAV is the one kept.
+    let mut case = s.sync(&[old, other]);
+    assert_offsets(&case, &[("cam", 20.0), ("other", 0.0)]);
+    assert!(case.remove_source("cam"));
+    case.save(&s.case_dir()).unwrap();
+    assert!(s.audio("cam").is_file());
+    fs::write(s.part("cam"), "half a wave").unwrap();
+
+    let (case, steps) = s.run(&[s.clip("two/cam.mp4", 5.0)]);
+    let case = case.unwrap();
+    assert_offsets(&case, &[("other", 0.0), ("cam", 5.0)]);
+    assert!(stages(&steps, Stage::Decode).contains(&"cam"));
+    assert!(!s.part("cam").exists());
+}

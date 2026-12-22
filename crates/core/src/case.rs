@@ -13,7 +13,7 @@ use crate::sync::SyncResult;
 use crate::{Error, Result};
 
 const SCHEMA_VERSION: u32 = 1;
-const CASE_FILE: &str = "case.json";
+pub(crate) const CASE_FILE: &str = "case.json";
 
 /// One source video, identified by its fingerprint.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -100,7 +100,12 @@ impl Case {
             Some(v) => return Err(bad(format!("unsupported schema version {v}"))),
             None => return Err(bad("no schema version".to_string())),
         }
-        serde_json::from_value(json).map_err(|e| bad(e.to_string()))
+        let case: Case = serde_json::from_value(json).map_err(|e| bad(e.to_string()))?;
+        // Ids become file names, so one such as `../x` must not get in.
+        if let Some(id) = case.ids().find(|id| !is_valid_id(id)) {
+            return Err(bad(format!("invalid source id {id:?}")));
+        }
+        Ok(case)
     }
 
     /// Writes `case.json` in `dir`, replacing it in one step.
@@ -111,7 +116,7 @@ impl Case {
             .map_err(|e| Error::BadCase(format!("{}: {e}", path.display())))?;
         json.push(b'\n');
 
-        let mut file = File::create(&tmp).map_err(|e| io_error(&tmp, e))?;
+        let mut file = create_fresh(&tmp)?;
         file.write_all(&json)
             .and_then(|()| file.sync_all())
             .map_err(|e| io_error(&tmp, e))?;
@@ -183,9 +188,58 @@ impl Case {
     fn has_source(&self, id: &str) -> bool {
         self.sources.iter().any(|s| s.id == id)
     }
+
+    /// Every source id written anywhere in the case.
+    fn ids(&self) -> impl Iterator<Item = &String> {
+        let synced = self.sync.iter().flat_map(|sync| {
+            let placed = sync
+                .placements
+                .iter()
+                .flat_map(|p| [&p.source_id, &p.track_id].into_iter().chain(&p.synced_via));
+            let tracked = sync
+                .tracks
+                .iter()
+                .flat_map(|t| std::iter::once(&t.id).chain(&t.source_ids));
+            std::iter::once(&sync.reference_id)
+                .chain(placed)
+                .chain(tracked)
+        });
+        self.sources
+            .iter()
+            .map(|s| &s.id)
+            .chain(self.manual_offsets.keys())
+            .chain(synced)
+    }
 }
 
-fn io_error(path: &Path, source: io::Error) -> Error {
+/// Whether `id` has the form that [`Case::new_source_id`] gives.
+fn is_valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Creates a new file at `path` in place of whatever is there. A symlink is
+/// replaced, not followed.
+pub(crate) fn create_fresh(path: &Path) -> Result<File> {
+    remove_if_present(path)?;
+    File::options()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| io_error(path, e))
+}
+
+/// Deletes the file at `path`, if there is one.
+pub(crate) fn remove_if_present(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(io_error(path, e)),
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn io_error(path: &Path, source: io::Error) -> Error {
     Error::Io {
         path: path.to_path_buf(),
         source,

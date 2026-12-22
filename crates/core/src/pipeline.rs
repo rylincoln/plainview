@@ -1,0 +1,399 @@
+//! Brings a case up to date: fingerprints, decodes and syncs its sources,
+//! skipping whatever an earlier run has already done.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::fs::{self, Metadata};
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use crate::case::{
+    io_error, now_rfc3339, remove_if_present, Case, LogEntry, SourceFile, CASE_FILE,
+};
+use crate::correlate::same_audio;
+use crate::drift::DriftStatus;
+use crate::envelope::{envelope, loudness_strip};
+use crate::fingerprint::sha256_file;
+use crate::media::{decode_mono, probe, ChannelChoice, Probe, Tools};
+use crate::sync::{group_tracks, solve, SyncInput, SyncQuality, SyncResult};
+use crate::{wav, Error, Result};
+
+/// Audio with a lower overall RMS than this counts as no audio.
+const SILENT_RMS: f64 = 1.0;
+
+/// A step of [`import_and_sync`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Fingerprint,
+    Decode,
+    Sync,
+}
+
+/// How far a stage has come. `done` and `total` are bytes of the source for
+/// [`Stage::Fingerprint`]; the other stages go from 0 to 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Progress<'a> {
+    pub stage: Stage,
+    /// The source being worked on; `None` for [`Stage::Sync`].
+    pub source_id: Option<&'a str>,
+    pub done: u64,
+    pub total: u64,
+}
+
+/// Adds the videos in `add` to the case in `case_dir` and brings the case up
+/// to date. The case is created, named after its folder, if there is none.
+///
+/// Videos already in the case are not added again, and no video is added if
+/// any of `add` cannot be read. Finished work is saved as it is made, so
+/// calling this again with an empty `add` resumes an interrupted run. When
+/// there is nothing to do, `progress` is not called and nothing is written.
+pub fn import_and_sync(
+    case_dir: &Path,
+    add: &[PathBuf],
+    tools: &Tools,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<Case> {
+    let mut case = open_or_create(case_dir)?;
+    add_sources(&mut case, case_dir, add, tools)?;
+    if case.sources.is_empty() {
+        return Err(Error::NoSources);
+    }
+
+    // What a stage finished before failing is logged too.
+    let mut done = Vec::new();
+    let outcome = fingerprint_sources(&mut case, case_dir, tools, progress, &mut done);
+    log_stage(&mut case, case_dir, "fingerprint", &done)?;
+    outcome?;
+
+    let mut done = Vec::new();
+    let outcome = decode_sources(&mut case, case_dir, tools, progress, &mut done);
+    log_stage(&mut case, case_dir, "decode", &done)?;
+    let envelopes = outcome?;
+
+    if case.sync.is_none() {
+        progress(sync_progress(0));
+        case.sync = Some(sync_sources(&case, case_dir, &envelopes)?);
+        let ids: Vec<String> = case.sources.iter().map(|s| s.id.clone()).collect();
+        log_stage(&mut case, case_dir, "sync", &ids)?;
+        progress(sync_progress(1));
+    }
+    remove_shared_audio(&case, case_dir)?;
+    Ok(case)
+}
+
+fn sync_progress(done: u64) -> Progress<'static> {
+    Progress {
+        stage: Stage::Sync,
+        source_id: None,
+        done,
+        total: 1,
+    }
+}
+
+fn open_or_create(dir: &Path) -> Result<Case> {
+    let file = dir.join(CASE_FILE);
+    if file.try_exists().map_err(|e| io_error(&file, e))? {
+        return Case::open(dir);
+    }
+    // Made absolute so that `.` has a name too.
+    let full = std::path::absolute(dir).map_err(|e| io_error(dir, e))?;
+    let name = full
+        .file_name()
+        .map_or("Case".into(), |name| name.to_string_lossy());
+    Case::create(dir, &name)
+}
+
+/// Adds the videos that are not in the case yet: all of them, or none if any
+/// cannot be read.
+fn add_sources(case: &mut Case, dir: &Path, add: &[PathBuf], tools: &Tools) -> Result<()> {
+    let mut found: Vec<(PathBuf, Metadata, Probe)> = Vec::new();
+    for path in add {
+        let path = path.canonicalize().map_err(|e| io_error(path, e))?;
+        let known = case.sources.iter().any(|s| s.path == path);
+        if known || found.iter().any(|(p, ..)| *p == path) {
+            continue;
+        }
+        let metadata = fs::metadata(&path).map_err(|e| io_error(&path, e))?;
+        let facts = probe(tools, &path)?;
+        found.push((path, metadata, facts));
+    }
+    if found.is_empty() {
+        return Ok(());
+    }
+
+    for (path, metadata, facts) in found {
+        let id = case.new_source_id(&path);
+        // A removed source may have had this id and left its audio behind.
+        remove_audio(dir, &id)?;
+        case.sources.push(SourceFile {
+            id,
+            file_name: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            path,
+            size_bytes: metadata.len(),
+            modified_unix: modified_unix(&metadata),
+            // Filled in by the fingerprint stage.
+            sha256: String::new(),
+            duration_s: facts.duration_s,
+            width: facts.width,
+            height: facts.height,
+            has_audio: facts.has_audio,
+            channel: ChannelChoice::Mixed,
+        });
+    }
+    case.sync = None;
+    case.save(dir)
+}
+
+/// Fingerprints every source that is new or looks different on disk. One whose
+/// content has changed loses its audio, and the case its sync.
+fn fingerprint_sources(
+    case: &mut Case,
+    dir: &Path,
+    tools: &Tools,
+    progress: &mut dyn FnMut(Progress),
+    done: &mut Vec<String>,
+) -> Result<()> {
+    for i in 0..case.sources.len() {
+        let old = &case.sources[i];
+        // Read before hashing: a later write then shows up on the next run.
+        let metadata = fs::metadata(&old.path).map_err(|e| io_error(&old.path, e))?;
+        let (size_bytes, modified_unix) = (metadata.len(), modified_unix(&metadata));
+        let looks_same = old.size_bytes == size_bytes && old.modified_unix == modified_unix;
+        if looks_same && !old.sha256.is_empty() {
+            continue;
+        }
+
+        let sha256 = sha256_file(&old.path, &mut |done, total| {
+            progress(Progress {
+                stage: Stage::Fingerprint,
+                source_id: Some(&old.id),
+                done,
+                total,
+            });
+        })?;
+        let mut new = SourceFile {
+            size_bytes,
+            modified_unix,
+            sha256,
+            ..old.clone()
+        };
+        // A new source was probed as it was added, so it needs this only if it
+        // has been written to since.
+        if new.sha256 != old.sha256 && !looks_same {
+            let facts = probe(tools, &old.path)?;
+            new.duration_s = facts.duration_s;
+            new.width = facts.width;
+            new.height = facts.height;
+            new.has_audio = facts.has_audio;
+            new.channel = ChannelChoice::Mixed;
+            // Gone before the new fingerprint is saved, so that the two can
+            // never be taken to belong together.
+            remove_audio(dir, &old.id)?;
+            if !old.sha256.is_empty() {
+                let detail = format!("{}: sha256 {} -> {}", old.id, old.sha256, new.sha256);
+                case.log.push(log_entry("source_changed", detail));
+            }
+            case.sync = None;
+        }
+        done.push(new.id.clone());
+        case.sources[i] = new;
+        case.save(dir)?;
+    }
+    Ok(())
+}
+
+/// Decodes every source whose audio is needed but not on disk. Returns the
+/// envelope of each source if the case is to be synced, and nothing otherwise.
+fn decode_sources(
+    case: &mut Case,
+    dir: &Path,
+    tools: &Tools,
+    progress: &mut dyn FnMut(Progress),
+    done: &mut Vec<String>,
+) -> Result<Vec<Vec<f32>>> {
+    let syncing = case.sync.is_none();
+    let mut envelopes = Vec::new();
+    for i in 0..case.sources.len() {
+        let id = case.sources[i].id.clone();
+        let path = Case::audio_path(dir, &id);
+        let samples = if !case.sources[i].has_audio || is_shared(case, &id) {
+            Vec::new()
+        } else if !path.try_exists().map_err(|e| io_error(&path, e))? {
+            let mut report = |done| {
+                progress(Progress {
+                    stage: Stage::Decode,
+                    source_id: Some(&id),
+                    done,
+                    total: 1,
+                });
+            };
+            report(0);
+            remove_audio(dir, &id)?;
+            let decoded = decode_mono(tools, &case.sources[i].path)?;
+            // Saved first: once the audio exists it is not decoded again.
+            case.sources[i].channel = decoded.channel;
+            case.save(dir)?;
+            wav::write(&path, &decoded.samples)?;
+            done.push(id.clone());
+            report(1);
+            decoded.samples
+        } else if syncing {
+            wav::read(&path)?
+        } else {
+            Vec::new()
+        };
+        if syncing {
+            envelopes.push(audible_envelope(&samples));
+        }
+    }
+    Ok(envelopes)
+}
+
+/// The envelope of `samples`, or an empty one if they are silent.
+fn audible_envelope(samples: &[i16]) -> Vec<f32> {
+    let energy: f64 = samples.iter().map(|&s| f64::from(s).powi(2)).sum();
+    if energy < SILENT_RMS.powi(2) * samples.len() as f64 {
+        return Vec::new();
+    }
+    envelope(samples)
+}
+
+/// Places the sources by their `envelopes`, which are in the same order.
+fn sync_sources(case: &Case, dir: &Path, envelopes: &[Vec<f32>]) -> Result<SyncResult> {
+    let inputs: Vec<SyncInput> = case
+        .sources
+        .iter()
+        .zip(envelopes)
+        .map(|(s, envelope)| SyncInput {
+            id: &s.id,
+            envelope,
+            duration_s: s.duration_s,
+        })
+        .collect();
+    let reference = inputs
+        .iter()
+        .find(|i| !i.envelope.is_empty())
+        .unwrap_or(&inputs[0]);
+    let mut placements = solve(&inputs);
+
+    // The callbacks cannot return an error, so it is kept for afterwards.
+    let failure = RefCell::new(None);
+    let read = |id: &str| {
+        wav::read(&Case::audio_path(dir, id)).unwrap_or_else(|e| {
+            failure.replace(Some(e));
+            Vec::new()
+        })
+    };
+    let tracks = group_tracks(
+        &mut placements,
+        &|a, b, lag_hops| same_audio(&read(a), &read(b), lag_hops),
+        &|id| loudness_strip(&read(id)),
+    );
+    if let Some(e) = failure.into_inner() {
+        return Err(e);
+    }
+
+    let mut sync = SyncResult {
+        reference_id: reference.id.to_string(),
+        placements,
+        tracks,
+    };
+    apply_manual_offsets(&mut sync, &case.manual_offsets);
+    Ok(sync)
+}
+
+/// Moves the hand-placed sources, then starts the timeline at the earliest
+/// placement again.
+fn apply_manual_offsets(sync: &mut SyncResult, manual: &BTreeMap<String, f64>) {
+    // The first source comes first, so that the others follow it if it has
+    // been moved from where it was solved to be.
+    let mut first_start = sync.placements[0].offset_s;
+    for (i, p) in sync.placements.iter_mut().enumerate() {
+        let Some(offset_s) = manual.get(&p.source_id) else {
+            continue;
+        };
+        p.offset_s = first_start + offset_s;
+        p.rate = 1.0;
+        p.synced_via = None;
+        p.confidence_z = None;
+        p.quality = SyncQuality::Manual;
+        // These describe the link that no longer holds.
+        p.drift.clear();
+        p.drift_status = DriftStatus::TooShort;
+        if i == 0 {
+            first_start = p.offset_s;
+        }
+    }
+
+    let earliest = sync
+        .placements
+        .iter()
+        .map(|p| p.offset_s)
+        .fold(f64::INFINITY, f64::min);
+    for p in &mut sync.placements {
+        p.offset_s -= earliest;
+    }
+    for track in &mut sync.tracks {
+        if let Some(first) = sync.placements.iter().find(|p| p.source_id == track.id) {
+            track.offset_s = first.offset_s;
+            track.rate = first.rate;
+        }
+    }
+}
+
+/// Whether the case is synced and another source's audio stands for this one's.
+fn is_shared(case: &Case, id: &str) -> bool {
+    case.sync
+        .iter()
+        .flat_map(|sync| &sync.tracks)
+        .any(|t| t.id != id && t.source_ids.iter().any(|member| member == id))
+}
+
+/// Deletes the audio of every source that shares another one's track.
+fn remove_shared_audio(case: &Case, dir: &Path) -> Result<()> {
+    case.sources
+        .iter()
+        .filter(|s| is_shared(case, &s.id))
+        .try_for_each(|s| remove_audio(dir, &s.id))
+}
+
+/// Deletes a source's derived audio, finished or not.
+fn remove_audio(dir: &Path, id: &str) -> Result<()> {
+    let path = Case::audio_path(dir, id);
+    remove_if_present(&wav::part_path(&path))?;
+    remove_if_present(&path)
+}
+
+/// Logs and saves what a stage did; nothing if it had no work.
+fn log_stage(case: &mut Case, dir: &Path, action: &str, ids: &[String]) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    case.log.push(log_entry(action, ids.join(", ")));
+    case.save(dir)
+}
+
+fn log_entry(action: &str, detail: String) -> LogEntry {
+    LogEntry {
+        at: now_rfc3339(),
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        action: action.to_string(),
+        detail,
+    }
+}
+
+/// Modification time in whole seconds since the epoch; 0 where the platform
+/// has none.
+fn modified_unix(metadata: &Metadata) -> i64 {
+    let Ok(modified) = metadata.modified() else {
+        return 0;
+    };
+    match modified.duration_since(UNIX_EPOCH) {
+        Ok(after) => after.as_secs() as i64,
+        Err(before) => -(before.duration().as_secs() as i64),
+    }
+}
