@@ -134,6 +134,24 @@ impl Session {
         self.open(dir)
     }
 
+    /// Starts a case in a new folder inside `parent`, named after the case,
+    /// and opens it. A new folder can never hold the videos themselves, which
+    /// a case folder must not.
+    pub fn create_in(&self, parent: &Path, name: &str) -> Res<CaseView> {
+        let folder = folder_name(name);
+        if folder.is_empty() {
+            return Err("Give the case a name.".to_string());
+        }
+        let dir = parent.join(folder);
+        if dir.exists() {
+            return Err(format!(
+                "There is already something at {}. Choose another name or place.",
+                dir.display()
+            ));
+        }
+        self.create(&dir, name)
+    }
+
     /// Opens the case in `dir` in place of the one that is open.
     pub fn open(&self, dir: &Path) -> Res<CaseView> {
         let case = Case::open(dir).map_err(message)?;
@@ -347,6 +365,21 @@ impl Session {
     }
 }
 
+/// `name` as a folder name every system accepts.
+fn folder_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    let words: Vec<&str> = cleaned.split_whitespace().collect();
+    // Windows drops trailing dots, and a leading one hides the folder.
+    words.join(" ").trim_matches('.').trim().to_string()
+}
+
 fn stage_name(stage: Stage) -> &'static str {
     match stage {
         Stage::Fingerprint => "fingerprint",
@@ -361,4 +394,19 @@ fn message(e: Error) -> String {
 
 fn tools_message(e: Error) -> String {
     format!("{e}. Install ffmpeg, or choose the folder that holds ffmpeg and ffprobe in Settings.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::folder_name;
+
+    #[test]
+    fn folder_names_are_safe_everywhere() {
+        assert_eq!(folder_name("  March  stop "), "March stop");
+        assert_eq!(folder_name("a/b\\c:d*e?f\"g<h>i|j"), "a b c d e f g h i j");
+        assert_eq!(folder_name("..hidden.."), "hidden");
+        assert_eq!(folder_name("tab\there"), "tab here");
+        assert_eq!(folder_name(" /. "), "");
+        assert_eq!(folder_name("Señal 3"), "Señal 3");
+    }
 }

@@ -1,0 +1,95 @@
+// Every word the app shows, in one place, so that it can be translated.
+
+import type { DriftStatus, Stage, SyncQuality } from "./api";
+
+export const text = {
+  cases: {
+    title: "Your cases",
+    intro:
+      "A case holds the videos of one event. Your videos stay where they are and are never changed; nothing leaves this computer.",
+    none: "No cases yet.",
+    newCase: "New case",
+    openOther: "Open a case folder…",
+    name: "Name of the case",
+    namePlaceholder: "For example: Traffic stop, 3 March",
+    place: "Where to keep it",
+    choosePlace: "Choose…",
+    placeHint:
+      "A new folder with the case's name is made here for the app's working files. Your videos are not copied or moved.",
+    create: "Create case",
+    cancel: "Cancel",
+    missing: "This folder is no longer there.",
+    forget: "Remove from this list",
+    lastOpened: (date: string) => `Opened ${date}`,
+  },
+  importing: {
+    drop: "Drop your video files here",
+    or: "or",
+    add: "Add videos…",
+    addMore: "Add more videos…",
+    videos: "Videos",
+    working: "Preparing your videos",
+    workingHint:
+      "Each video is fingerprinted, its sound is read, and the videos are lined up by their sound. Long recordings take a few minutes. You can stop and carry on later.",
+    stop: "Stop",
+    stopping: "Stopping after this step…",
+    resume: "Carry on",
+    unfinished: "These videos are not lined up yet.",
+    stage: {
+      fingerprint: "Fingerprinting",
+      decode: "Reading the sound",
+      sync: "Lining up the videos",
+    } satisfies Record<Stage, string>,
+    waiting: "Waiting",
+    done: "Ready",
+    remove: "Remove",
+    removeConfirm: (name: string) =>
+      `Remove ${name} from this case? The video file itself is not deleted.`,
+    failed: "That did not work",
+    dropped: (n: number) => (n === 1 ? "1 file is not a video and was left out." : `${n} files are not videos and were left out.`),
+  },
+  viewer: {
+    back: "Cases",
+    play: "Play",
+    pause: "Pause",
+    speed: "Speed",
+    listenTo: "Listen to",
+    listen: "Listen",
+    enlarge: "Enlarge",
+    showAll: "Show all",
+    notRecording: "Not recording at this moment",
+    cannotLoad: (name: string) => `Could not load ${name}`,
+    moved: "This video is no longer where it was.",
+    find: "Find it…",
+    elapsed: (now: string, total: string) => `elapsed ${now} of ${total}`,
+    stripTitle: "Sound level of each recording. Click to jump.",
+    cameras: "Videos",
+    playbackCopy: "Showing a playback copy. Times and fingerprints refer to the original file.",
+  },
+  sync: {
+    quality: {
+      good: "Lined up by sound",
+      low: "Uncertain: the sound did not match well. Check this video against another and place it by hand if it is off.",
+      no_audio: "No usable sound, so it could not be lined up. Place it by hand.",
+      manual: "Placed by hand",
+    } satisfies Record<SyncQuality, string>,
+    drift: {
+      steady: "",
+      fitted: "Its clock runs slightly fast or slow; this is corrected.",
+      unstable: "Its timing wanders. It may be a little off in places.",
+      too_short: "",
+    } satisfies Record<DriftStatus, string>,
+    starts: (offset: string) => `Starts ${offset} after the first video`,
+    startsFirst: "Starts first",
+    sameSound: (name: string) => `Same sound recording as ${name}`,
+  },
+  settings: {
+    title: "Settings",
+    ffmpeg: "Folder that holds ffmpeg and ffprobe",
+    ffmpegHint: "Leave empty if ffmpeg is installed for the whole computer.",
+    choose: "Choose…",
+    clear: "Clear",
+    close: "Close",
+  },
+  videoFiles: "Video files",
+};

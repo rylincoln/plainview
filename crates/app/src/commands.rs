@@ -14,7 +14,13 @@ const IMPORT_EVENT: &str = "import";
 
 pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let dir = app.path().app_data_dir()?;
-    app.manage(Session::new(Store::new(dir)));
+    let session = Session::new(Store::new(dir));
+    // A case folder given on the command line is opened straight away. If it
+    // cannot be, the app starts on its list of cases as usual.
+    if let Some(case_dir) = std::env::args_os().nth(1) {
+        let _ = session.open(&PathBuf::from(case_dir));
+    }
+    app.manage(session);
     Ok(())
 }
 
@@ -64,10 +70,10 @@ fn forget_recent(session: State<Session>, dir: PathBuf) -> Res<Vec<RecentView>> 
 fn create_case(
     app: AppHandle,
     session: State<Session>,
-    dir: PathBuf,
+    parent: PathBuf,
     name: String,
 ) -> Res<CaseView> {
-    allow(&app, session.create(&dir, &name)?)
+    allow(&app, session.create_in(&parent, &name)?)
 }
 
 #[tauri::command(async)]

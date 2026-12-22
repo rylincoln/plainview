@@ -120,6 +120,16 @@ fn create_open_close_and_recent() {
 }
 
 #[test]
+fn a_new_case_gets_its_own_folder() {
+    let s = Setup::new();
+    let view = s.session.create_in(s.root.path(), "March: stop?").unwrap();
+    assert_eq!(view.dir, s.root.path().join("March stop"));
+    assert_eq!(view.case.name, "March: stop?");
+    assert!(s.session.create_in(s.root.path(), "March stop").is_err());
+    assert!(s.session.create_in(s.root.path(), " / ").is_err());
+}
+
+#[test]
 fn import_reports_progress_and_ends_with_the_synced_case() {
     let s = Setup::new();
     s.session.create(&s.case_dir(), "Test").unwrap();
