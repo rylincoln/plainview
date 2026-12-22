@@ -101,6 +101,71 @@ pub fn import_and_sync_until(
     Ok(case)
 }
 
+/// Takes a source out of the case in `case_dir` and deletes what was derived
+/// from it. The video itself is left alone.
+pub fn forget_source(case_dir: &Path, id: &str) -> Result<Case> {
+    let mut case = Case::open(case_dir)?;
+    if !case.remove_source(id) {
+        return Err(Error::BadCase(format!("no source with id {id}")));
+    }
+    case.log.push(log_entry("source_removed", id.to_string()));
+    // Saved first: a source still listed must not be left without its files.
+    case.save(case_dir)?;
+    remove_audio(case_dir, id)?;
+    case.remove_playback(case_dir, id)?;
+    Ok(case)
+}
+
+/// Points a source at `new_path`, for a video that has been moved or renamed.
+/// A file with another fingerprint is refused with [`Error::BadCase`].
+pub fn relocate_source(
+    case_dir: &Path,
+    id: &str,
+    new_path: &Path,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<Case> {
+    let mut case = Case::open(case_dir)?;
+    let Some(i) = case.sources.iter().position(|s| s.id == id) else {
+        return Err(Error::BadCase(format!("no source with id {id}")));
+    };
+    let path = new_path.canonicalize().map_err(|e| io_error(new_path, e))?;
+    let root = case_dir.canonicalize().map_err(|e| io_error(case_dir, e))?;
+    if path.starts_with(&root) {
+        return Err(Error::BadCase(format!(
+            "a source video cannot be inside the case folder: {}",
+            path.display()
+        )));
+    }
+    if case.sources.iter().any(|s| s.id != id && s.path == path) {
+        return Err(Error::BadCase(format!(
+            "{} is already another video of this case",
+            path.display()
+        )));
+    }
+    let metadata = fs::metadata(&path).map_err(|e| io_error(&path, e))?;
+    let sha256 = sha256_file(&path, progress)?;
+    let source = &mut case.sources[i];
+    if source.sha256.is_empty() || sha256 != source.sha256 {
+        return Err(Error::BadCase(format!(
+            "{} is not the same file as {}: its fingerprint differs",
+            path.display(),
+            source.file_name
+        )));
+    }
+    let detail = format!("{id}: {} -> {}", source.path.display(), path.display());
+    source.file_name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    source.path = path;
+    source.size_bytes = metadata.len();
+    source.modified_unix = modified_unix(&metadata);
+    case.log.push(log_entry("source_relocated", detail));
+    case.save(case_dir)?;
+    Ok(case)
+}
+
 fn check(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);

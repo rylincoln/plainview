@@ -9,7 +9,9 @@ use common::{make_media, noise, AudioKind, MediaSpec};
 use plainview_core::case::Case;
 use plainview_core::fingerprint::sha256_file;
 use plainview_core::media::Tools;
-use plainview_core::pipeline::{import_and_sync, import_and_sync_until, Progress, Stage};
+use plainview_core::pipeline::{
+    forget_source, import_and_sync, import_and_sync_until, relocate_source, Progress, Stage,
+};
 use plainview_core::sync::{Placement, SyncQuality};
 use plainview_core::{wav, Error, Result, SR};
 use tempfile::{tempdir, TempDir};
@@ -745,4 +747,78 @@ fn changed_source_loses_its_playback_copy() {
     let case = s.sync(&[]);
     assert!(case.playback_copies.is_empty());
     assert!(!copy.exists());
+}
+
+#[test]
+fn forgetting_a_source_deletes_what_was_derived_and_not_the_video() {
+    let s = Setup::new();
+    let clips = [s.clip("a.mp4", 0.0), s.clip("b.mp4", 0.5)];
+    s.sync(&clips);
+    let copy = Case::playback_path(&s.case_dir(), "a.mp4");
+    fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    fs::write(&copy, b"x").unwrap();
+
+    let case = forget_source(&s.case_dir(), "a").unwrap();
+    assert_eq!(case.sources.len(), 1);
+    assert!(case.sync.is_none());
+    assert_eq!(case.log.last().unwrap().action, "source_removed");
+    assert_eq!(Case::open(&s.case_dir()).unwrap(), case);
+    assert!(!s.audio("a").exists() && !copy.exists());
+    assert!(s.audio("b").exists() && clips[0].exists());
+
+    assert!(matches!(
+        forget_source(&s.case_dir(), "a"),
+        Err(Error::BadCase(_))
+    ));
+    assert_eq!(placement(&s.sync(&[]), "b").offset_s, 0.0);
+}
+
+#[test]
+fn a_moved_source_is_accepted_only_with_the_same_fingerprint() {
+    let s = Setup::new();
+    let a = s.clip("a.mp4", 0.0);
+    let b = s.clip("b.mp4", 0.5);
+    let before = s.sync(&[a.clone(), b.clone()]);
+
+    let moved = s.root.path().join("elsewhere").join("renamed.mp4");
+    fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    fs::rename(&a, &moved).unwrap();
+
+    let refuse = |path: &Path| relocate_source(&s.case_dir(), "a", path, &mut |_, _| {});
+    assert!(matches!(refuse(&b), Err(Error::BadCase(_))));
+    let other = s.clip("other.mp4", 3.0);
+    assert!(matches!(refuse(&other), Err(Error::BadCase(_))));
+    assert!(matches!(refuse(&a), Err(Error::Io { .. })));
+    let inside = s.case_dir().join("inside.mp4");
+    fs::copy(&moved, &inside).unwrap();
+    assert!(matches!(refuse(&inside), Err(Error::BadCase(_))));
+    assert!(matches!(
+        relocate_source(&s.case_dir(), "nope", &moved, &mut |_, _| {}),
+        Err(Error::BadCase(_))
+    ));
+    assert_eq!(Case::open(&s.case_dir()).unwrap(), before);
+
+    let case = refuse(&moved).unwrap();
+    assert_eq!(case.sources[0].path, moved.canonicalize().unwrap());
+    assert_eq!(case.sources[0].file_name, "renamed.mp4");
+    assert_eq!(case.sources[0].sha256, before.sources[0].sha256);
+    assert_eq!(case.log.last().unwrap().action, "source_relocated");
+    // Its place is kept, and nothing is worked out again.
+    assert_eq!(case.sync, before.sync);
+    let (result, steps) = s.run(&[]);
+    assert_eq!(result.unwrap().sync, before.sync);
+    assert!(steps.is_empty());
+}
+
+#[test]
+fn clearing_a_manual_offset_brings_the_measured_place_back() {
+    let s = Setup::new();
+    let mut case = s.sync(&[s.clip("a.mp4", 0.0), s.clip("b.mp4", 0.5)]);
+    assert!(!case.clear_manual_offset("b"));
+    assert!(case.sync.is_some());
+    case.set_manual_offset("b", 12.5).unwrap();
+    assert!(case.clear_manual_offset("b"));
+    assert!(case.sync.is_none());
+    case.save(&s.case_dir()).unwrap();
+    assert!((placement(&s.sync(&[]), "b").offset_s - 0.5).abs() < 0.03);
 }

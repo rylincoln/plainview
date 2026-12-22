@@ -282,6 +282,16 @@ impl Case {
         Ok(())
     }
 
+    /// Undoes [`Case::set_manual_offset`]; false if the source was not placed
+    /// by hand.
+    pub fn clear_manual_offset(&mut self, id: &str) -> bool {
+        let cleared = self.manual_offsets.remove(id).is_some();
+        if cleared {
+            self.sync = None;
+        }
+        cleared
+    }
+
     /// Where the derived audio of a source is kept.
     pub fn audio_path(dir: &Path, source_id: &str) -> PathBuf {
         dir.join("derived")
