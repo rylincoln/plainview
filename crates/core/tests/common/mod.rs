@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use plainview_core::SR;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 
@@ -60,6 +61,23 @@ pub fn make_media(dir: &Path, name: &str, spec: MediaSpec) -> PathBuf {
     let status = cmd.status().expect("run ffmpeg");
     assert!(status.success(), "ffmpeg could not create test media");
     path
+}
+
+/// Loud white noise whose level wanders from one tenth of a second to the next.
+#[allow(dead_code)]
+pub fn noise(seconds: usize) -> Vec<i16> {
+    let mut rng = StdRng::seed_from_u64(7);
+    let step = SR as usize / 10;
+    let levels: Vec<f64> = (0..=seconds * 10)
+        .map(|_| 500.0 + 19_500.0 * rng.random::<f64>().powi(2))
+        .collect();
+    (0..seconds * SR as usize)
+        .map(|i| {
+            let (at, between) = (i / step, (i % step) as f64 / step as f64);
+            let level = levels[at] + (levels[at + 1] - levels[at]) * between;
+            (level * (2.0 * rng.random::<f64>() - 1.0)) as i16
+        })
+        .collect()
 }
 
 /// Envelope of an imaginary event: seeded Gaussian noise smoothed over

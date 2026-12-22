@@ -4,15 +4,13 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use common::{make_media, AudioKind, MediaSpec};
+use common::{make_media, noise, AudioKind, MediaSpec};
 use plainview_core::case::Case;
 use plainview_core::fingerprint::sha256_file;
 use plainview_core::media::Tools;
 use plainview_core::pipeline::{import_and_sync, Progress, Stage};
 use plainview_core::sync::{Placement, SyncQuality};
 use plainview_core::{wav, Error, Result, SR};
-use rand::rngs::StdRng;
-use rand::{RngExt, SeedableRng};
 use tempfile::{tempdir, TempDir};
 
 const CLIP_S: f64 = 90.0;
@@ -77,22 +75,6 @@ impl Setup {
     fn part(&self, id: &str) -> PathBuf {
         self.audio(id).with_extension("wav.part")
     }
-}
-
-/// Loud white noise whose level wanders from one tenth of a second to the next.
-fn noise(seconds: usize) -> Vec<i16> {
-    let mut rng = StdRng::seed_from_u64(7);
-    let step = SR as usize / 10;
-    let levels: Vec<f64> = (0..=seconds * 10)
-        .map(|_| 500.0 + 19_500.0 * rng.random::<f64>().powi(2))
-        .collect();
-    (0..seconds * SR as usize)
-        .map(|i| {
-            let (at, between) = (i / step, (i % step) as f64 / step as f64);
-            let level = levels[at] + (levels[at + 1] - levels[at]) * between;
-            (level * (2.0 * rng.random::<f64>() - 1.0)) as i16
-        })
-        .collect()
 }
 
 fn placement<'a>(case: &'a Case, id: &str) -> &'a Placement {
