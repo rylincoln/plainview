@@ -132,6 +132,31 @@ fn unrelated_camera_is_low() {
 }
 
 #[test]
+fn a_camera_placed_by_a_low_one_is_low_too() {
+    // b has nothing to do with a; c hears what b hears, on a drifting clock.
+    let other = scene(2, SCENE);
+    let a = view(&scene(1, SCENE), 0, SCENE, 11, 0.5);
+    let b = view(&other, 0, SCENE, 12, 0.3);
+    let c = stretched(&view(&other, 9_063, SCENE - 9_063, 13, 0.3), 1.000_05);
+
+    let placed = solve(&[input("a", &a), input("b", &b), input("c", &c)]);
+    let weak = &placed[1..]
+        .iter()
+        .find(|p| p.synced_via.as_deref() == Some("a"));
+    let strong = &placed[1..]
+        .iter()
+        .find(|p| p.synced_via.as_deref() != Some("a"));
+    let (weak, strong) = (weak.unwrap(), strong.unwrap());
+
+    assert_eq!(weak.quality, SyncQuality::Low);
+    // Its own link is strong, and trusted for the drift along it.
+    assert!(strong.confidence_z.unwrap() > LOW_CONFIDENCE_Z);
+    assert_eq!(strong.drift_status, DriftStatus::Fitted);
+    assert_ne!(strong.rate, 1.0);
+    assert_eq!(strong.quality, SyncQuality::Low);
+}
+
+#[test]
 fn low_link_ignores_fitted_drift() {
     // Noise and drift bring the overall peak below the threshold, yet the
     // 10-minute windows are clear enough to fit a line through.

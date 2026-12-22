@@ -18,12 +18,14 @@ const SAME_AUDIO: f64 = 0.9;
 /// miss.
 const COVER_SLACK_S: f64 = 1.0;
 
-/// How far a placement can be trusted.
+/// How far a placement can be trusted: as far as the weakest link between the
+/// recording and the reference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SyncQuality {
     Good,
-    /// Placed at the measured lag, but the match is weak.
+    /// Placed at the measured lag, but the match is weak, or it is with a
+    /// recording that is itself [`SyncQuality::Low`].
     Low,
     /// There was no audio to place it by.
     NoAudio,
@@ -50,8 +52,10 @@ pub struct Placement {
     pub rate: f64,
     /// The recording this one was aligned with; `None` for the reference.
     pub synced_via: Option<String>,
-    /// Confidence of that alignment, as [`Lag::z`].
+    /// Confidence of that alignment alone, as [`Lag::z`].
     pub confidence_z: Option<f64>,
+    /// Never better than that of the recording in `synced_via`, so it can be
+    /// [`SyncQuality::Low`] although `confidence_z` is high.
     pub quality: SyncQuality,
     /// Lags against `synced_via` through the recording.
     pub drift: Vec<DriftWindow>,
@@ -265,13 +269,14 @@ fn best_link(lags: &[Vec<Lag>], placed: &[usize], waiting: &[usize]) -> Option<(
 fn follow_link(a: &SyncInput, placed_a: &Placement, b: &SyncInput, lag: Lag) -> Placement {
     let drift = window_lags(a.envelope, b.envelope, lag.hops);
     let line = fit(&drift, b.duration_s);
-    let quality = if lag.z < LOW_CONFIDENCE_Z {
+    let weak = lag.z < LOW_CONFIDENCE_Z;
+    let quality = if weak || placed_a.quality == SyncQuality::Low {
         SyncQuality::Low
     } else {
         SyncQuality::Good
     };
     // A drift measured along a weak link is not worth trusting.
-    let (lag_s, slope) = if line.status == DriftStatus::Fitted && quality == SyncQuality::Good {
+    let (lag_s, slope) = if line.status == DriftStatus::Fitted && !weak {
         (line.intercept_s, line.slope)
     } else {
         (lag.hops as f64 * HOP_S, 0.0)
