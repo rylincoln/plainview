@@ -409,3 +409,25 @@ cargo run --release -p plainview-cli -- compare --case <case-folder> \
 ```
   Expected: `compare` exits 0. Offsets within 0.05 s of 90.63 (first body cam), 0.02 (dash cam), 0.00 (in-car cam), 91.30 (second body cam). The dash cam and in-car cam share one track. The dash cam's drift status is `fitted` or `steady` with `|rate - 1| < 0.0001`. Report the printed table to the owner; if `compare` fails, stop and report rather than loosening the tolerance.
 - [ ] **Step 6:** Confirm `git status` shows no media files and nothing from the acceptance run, then commit `feat: command-line harness`.
+
+---
+
+## Amendments made during execution
+
+Where these differ from the task text above, these are what the code does.
+
+- **Shared tracks (Tasks 6 and 8).** A source joins a track only if the audio matches over the whole overlap, checked in consecutive 30 s chunks with every chunk above 0.9 and a chunk that is silent on one side only counting as different, and one recording's span covers the other's within 1.0 s at both ends. Spans use the decoded audio length, not the container duration. The covering member leads the track and its WAV is the one kept. `group_tracks` takes a fourth hook, `duration`.
+- **Hand-placed sources.** A source with a manual offset always has its own track and keeps its WAV.
+- **Timeline zero.** Taken over placed sources only. A source with no audio and no manual offset stays at 0.0 and is left out, unless another source has a manual offset: then the first source is the anchor and counts as placed.
+- **Quality along a chain.** A placement is rated no better than the placement it was linked through.
+- **Decode (Task 2).** The decode command adds `-af aresample=async=1:first_pts=0` so that sample position is the file's own time when audio starts late or has gaps. A decode more than 0.5 s shorter than the probed duration is logged as `audio_short`.
+- **Drift fit (Task 5).** Window lags are fitted against the window centre.
+- **Case storage (Task 7).** Ids from `case.json` are validated on open, ids are capped at 64 characters, temporary files do not follow symlinks, a save is parsed back before it replaces `case.json`, and stale derived audio is removed when an id is reused.
+- **Sources inside the case folder** are refused.
+
+### Known limits carried forward
+
+- The whole-overlap match is weighted by loudness, so two recordings that differ only in quiet stretches can still be grouped.
+- Gaps in audio timestamps shorter than about 0.1 s are not filled; later audio can sit up to about 0.09 s early.
+- A source ffmpeg cannot decode fails the run until it is removed.
+- Nothing has been run on Windows or Linux.
