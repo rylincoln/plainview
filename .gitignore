@@ -7,3 +7,5 @@ target/
 *.wav
 *.m4a
 *.mp3
+node_modules/
+ui/dist/

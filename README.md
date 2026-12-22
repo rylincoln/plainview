@@ -10,6 +10,14 @@ Needs Rust (the version is pinned in `rust-toolchain.toml`) and `ffmpeg`.
 
     cargo test --workspace
 
+## Running the app
+
+Needs Node, pnpm (the version is pinned in `package.json`) and, on Linux, the
+WebKitGTK development packages listed in `.github/workflows/ci.yml`.
+
+    pnpm install
+    pnpm tauri dev
+
 ## Command-line harness
 
 For acceptance checks and debugging. Add videos to a case folder, sync them and
