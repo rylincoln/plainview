@@ -230,7 +230,7 @@ fn no_inputs() {
 fn twins_share_a_track() {
     let mut placed = [
         placement("a", 1.5, 1.00005, SyncQuality::Good),
-        placement("b", 0.75, 1.0, SyncQuality::Manual),
+        placement("b", 0.75, 1.0, SyncQuality::Good),
         placement("c", 2.0, 1.0, SyncQuality::Good),
     ];
     let calls = RefCell::new(Vec::new());
@@ -295,6 +295,30 @@ fn cameras_without_audio_get_their_own_silent_tracks() {
         .map(|t| (t.id.as_str(), t.loudness.as_str()))
         .collect();
     assert_eq!(summary, [("x", ""), ("a", "012"), ("y", "")]);
+}
+
+#[test]
+fn hand_placed_cameras_never_share_a_track() {
+    let mut placed = [
+        placement("a", 1.0, 1.0, SyncQuality::Manual),
+        placement("b", 1.0, 1.0, SyncQuality::Good),
+        placement("c", 1.0, 1.0, SyncQuality::Manual),
+        placement("d", 1.0, 1.0, SyncQuality::Low),
+    ];
+
+    let tracks = group_tracks(
+        &mut placed,
+        &|a, b, _| {
+            assert_eq!((a, b), ("b", "d"), "compared a hand-placed camera");
+            1.0
+        },
+        &|id| format!("loudness of {id}"),
+        &|_| 100.0,
+    );
+
+    let members: Vec<_> = tracks.iter().map(|t| &t.source_ids[..]).collect();
+    assert_eq!(members, [&["a"][..], &["b", "d"], &["c"]]);
+    assert_eq!(tracks[0].loudness, "loudness of a");
 }
 
 /// Groups recordings that all carry the same audio, given as id, offset and

@@ -297,6 +297,7 @@ fn sync_sources(case: &Case, dir: &Path, envelopes: &[Vec<f32>]) -> Result<SyncR
         .find(|i| !i.envelope.is_empty())
         .unwrap_or(&inputs[0]);
     let mut placements = solve(&inputs);
+    apply_manual_offsets(&mut placements, &case.manual_offsets);
 
     // The callbacks cannot return an error, so it is kept for afterwards.
     let failure = RefCell::new(None);
@@ -306,29 +307,36 @@ fn sync_sources(case: &Case, dir: &Path, envelopes: &[Vec<f32>]) -> Result<SyncR
             0.0
         })
     };
-    let loudness = |id: &str| match wav::read(&Case::audio_path(dir, id)) {
-        Ok(samples) => loudness_strip(&samples),
-        Err(e) => {
-            failure.replace(Some(e));
-            String::new()
+    let audio_hops = |id: &str| {
+        let input = inputs.iter().find(|i| i.id == id);
+        input.map_or(0, |i| i.envelope.len())
+    };
+    let loudness = |id: &str| {
+        // A source placed by hand need not have any audio.
+        if audio_hops(id) == 0 {
+            return String::new();
+        }
+        match wav::read(&Case::audio_path(dir, id)) {
+            Ok(samples) => loudness_strip(&samples),
+            Err(e) => {
+                failure.replace(Some(e));
+                String::new()
+            }
         }
     };
     let tracks = group_tracks(&mut placements, &same, &loudness, &|id| {
         // Not the video's duration: its audio may end sooner.
-        let input = inputs.iter().find(|i| i.id == id);
-        input.map_or(0.0, |i| i.envelope.len() as f64 * HOP_S)
+        audio_hops(id) as f64 * HOP_S
     });
     if let Some(e) = failure.into_inner() {
         return Err(e);
     }
 
-    let mut sync = SyncResult {
+    Ok(SyncResult {
         reference_id: reference.id.to_string(),
         placements,
         tracks,
-    };
-    apply_manual_offsets(&mut sync, &case.manual_offsets);
-    Ok(sync)
+    })
 }
 
 /// [`same_audio_overall`] of the derived audio of two sources, which is read
@@ -352,11 +360,11 @@ fn compare_audio(dir: &Path, a: &str, b: &str, lag_hops: i64) -> Result<f64> {
 /// placement again. Sources with neither audio nor a manual offset are not
 /// really placed: they have no say in this and stay at 0. The first source is
 /// the exception once any offset is set by hand, as it is what those count from.
-fn apply_manual_offsets(sync: &mut SyncResult, manual: &BTreeMap<String, f64>) {
+fn apply_manual_offsets(placements: &mut [Placement], manual: &BTreeMap<String, f64>) {
     // The first source comes first, so that the others follow it if it has
     // been moved from where it was solved to be.
-    let mut first_start = sync.placements[0].offset_s;
-    for (i, p) in sync.placements.iter_mut().enumerate() {
+    let mut first_start = placements[0].offset_s;
+    for (i, p) in placements.iter_mut().enumerate() {
         let Some(offset_s) = manual.get(&p.source_id) else {
             continue;
         };
@@ -373,12 +381,8 @@ fn apply_manual_offsets(sync: &mut SyncResult, manual: &BTreeMap<String, f64>) {
         }
     }
 
-    let any_manual = sync
-        .placements
-        .iter()
-        .any(|p| p.quality == SyncQuality::Manual);
-    let mut placed: Vec<&mut Placement> = sync
-        .placements
+    let any_manual = placements.iter().any(|p| p.quality == SyncQuality::Manual);
+    let mut placed: Vec<&mut Placement> = placements
         .iter_mut()
         .enumerate()
         .filter(|(i, p)| p.quality != SyncQuality::NoAudio || (*i == 0 && any_manual))
@@ -390,12 +394,6 @@ fn apply_manual_offsets(sync: &mut SyncResult, manual: &BTreeMap<String, f64>) {
         .fold(f64::INFINITY, f64::min);
     for p in &mut placed {
         p.offset_s -= earliest;
-    }
-    for track in &mut sync.tracks {
-        if let Some(lead) = sync.placements.iter().find(|p| p.source_id == track.id) {
-            track.offset_s = lead.offset_s;
-            track.rate = lead.rate;
-        }
     }
 }
 

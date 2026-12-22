@@ -404,13 +404,35 @@ fn manual_offset_survives_resync() {
     assert_eq!(b.quality, SyncQuality::Manual);
     assert_eq!(b.rate, 1.0);
     assert_eq!((&b.synced_via, b.confidence_z), (&None, None));
-    assert_eq!(b.track_id, "a");
+    // Its place is no longer that of the audio it repeats.
+    assert_eq!(b.track_id, "b");
     assert_eq!(placement(&case, "a").offset_s, 0.0);
 
     let case = s.sync(&[s.clip("c.mp4", 10.0)]);
     assert_eq!(placement(&case, "b").offset_s, 12.5);
     assert_eq!(placement(&case, "b").quality, SyncQuality::Manual);
     assert!((placement(&case, "c").offset_s - 10.0).abs() < 0.03);
+}
+
+#[test]
+fn a_hand_placed_twin_keeps_its_own_track() {
+    for moved in ["a", "b"] {
+        let s = Setup::new();
+        let mut case = s.sync(&[s.clip("a.mp4", 3.0), s.clip("b.mp4", 3.0)]);
+        assert_eq!(case.sync.as_ref().unwrap().tracks.len(), 1);
+        assert!(!s.audio("b").exists());
+
+        // Even where it was: placed by hand is placed by hand.
+        case.set_manual_offset(moved, 0.0).unwrap();
+        case.save(&s.case_dir()).unwrap();
+        let case = s.sync(&[]);
+        let tracks = &case.sync.as_ref().unwrap().tracks;
+        let members: Vec<_> = tracks.iter().map(|t| &t.source_ids[..]).collect();
+        assert_eq!(members, [["a"], ["b"]], "{moved} moved");
+        assert!(tracks.iter().all(|t| t.loudness.len() == 90));
+        assert!(s.audio("a").is_file() && s.audio("b").is_file());
+        assert!(s.run(&[]).1.is_empty());
+    }
 }
 
 #[test]

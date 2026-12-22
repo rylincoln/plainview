@@ -83,6 +83,11 @@ impl Placement {
         self.offset_s <= other.offset_s + COVER_SLACK_S && end >= other_end - COVER_SLACK_S
     }
 
+    /// Whether this recording was placed by its audio.
+    fn may_share_track(&self) -> bool {
+        matches!(self.quality, SyncQuality::Good | SyncQuality::Low)
+    }
+
     /// A placement at the start of the timeline, linked to nothing.
     fn unlinked(id: &str, quality: SyncQuality, drift_status: DriftStatus) -> Self {
         Self {
@@ -166,11 +171,16 @@ pub fn solve(inputs: &[SyncInput]) -> Vec<Placement> {
 /// covers it, so that the lead's audio can stand for every member's. One that
 /// covers the lead without being covered by it becomes the new lead.
 ///
+/// Sources without audio get a track each, and so do those placed by hand:
+/// their place is not that of the audio, so no other recording may stand for
+/// theirs, nor theirs for another's.
+///
 /// `same(a_id, b_id, lag_hops)` returns how alike two sources are throughout
-/// their overlap, as [`crate::correlate::same_audio_overall`]. `loudness(id)` returns a
-/// source's loudness strip. `duration(id)` returns the length of its audio, not
-/// of its video, in seconds of local time. None is called for sources without
-/// audio, which get a track each.
+/// their overlap, as [`crate::correlate::same_audio_overall`]. `loudness(id)`
+/// returns a source's loudness strip; it is not called for
+/// [`SyncQuality::NoAudio`]. `duration(id)` returns the length of a source's
+/// audio, not of its video, in seconds of local time. It and `same` are only
+/// called for sources that may share a track.
 pub fn group_tracks(
     placements: &mut [Placement],
     same: &dyn Fn(&str, &str, i64) -> f64,
@@ -181,11 +191,11 @@ pub fn group_tracks(
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for (i, p) in placements.iter().enumerate() {
         let mut joined = false;
-        if p.quality != SyncQuality::NoAudio {
+        if p.may_share_track() {
             let duration_s = duration(&p.source_id);
             for group in &mut groups {
                 let lead = &placements[group[0]];
-                if lead.quality == SyncQuality::NoAudio {
+                if !lead.may_share_track() {
                     continue;
                 }
                 let lead_duration_s = duration(&lead.source_id);
