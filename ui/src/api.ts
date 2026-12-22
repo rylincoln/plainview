@@ -109,6 +109,8 @@ export const api = {
   makePlaybackCopy: (id: string, maxHeight: number | null) =>
     invoke<CaseView>("make_playback_copy", { id, maxHeight }),
   dropPlaybackCopy: (id: string) => invoke<CaseView>("drop_playback_copy", { id }),
+  /** Writes a line to the terminal the app was started from, if any. */
+  note: (line: string) => void invoke("note", { line }).catch(() => {}),
   selfTestOnly: () => invoke<boolean>("self_test_only"),
   settings: () => invoke<Settings>("settings"),
   setFfmpegDir: (dir: string | null) => invoke<Settings>("set_ffmpeg_dir", { dir }),
@@ -126,4 +128,8 @@ export function fileUrl(path: string): string {
 /** A command's failure as text to show. */
 export function errorText(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
+}
+
+export function onCopyProgress(handler: (p: { id: string; done: number }) => void): Promise<UnlistenFn> {
+  return listen<{ id: string; done: number }>("copy", (e) => handler(e.payload));
 }

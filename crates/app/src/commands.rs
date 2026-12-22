@@ -60,6 +60,7 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         self_test_only,
         self_test_done,
         app_version,
+        note,
     ]
 }
 
@@ -242,4 +243,11 @@ fn self_test_done(app: AppHandle, report: String, passed: bool) {
 #[tauri::command(async)]
 fn app_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
+}
+
+/// Writes a line of diagnostics to the terminal the app was started from.
+/// Nobody sees it otherwise; it is never sent anywhere.
+#[tauri::command(async)]
+fn note(line: String) {
+    eprintln!("{line}");
 }

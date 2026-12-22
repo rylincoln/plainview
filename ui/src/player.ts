@@ -173,6 +173,21 @@ export class Player {
     else this.settle();
   }
 
+  /** Tries out another start for a camera, as when it is placed by hand. */
+  setOffset(id: string, offset: number): void {
+    const cam = this.cams.find((c) => c.id === id);
+    if (!cam) return;
+    cam.offset = offset;
+    if (this.playing) this.gather();
+    else this.settle();
+    this.notify();
+  }
+
+  /** Whether the cameras are playing and past the start of playback or a jump. */
+  get steady(): boolean {
+    return this.playing && this.gatheringSince === null && this.joinAt === null;
+  }
+
   /** Whether playback is waiting for the cameras to reach their places. */
   get gathering(): boolean {
     return this.gatheringSince !== null;
