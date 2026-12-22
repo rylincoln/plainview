@@ -355,6 +355,26 @@ fn full_recording_replaces_an_excerpt_added_before_it() {
 }
 
 #[test]
+fn audio_that_ends_before_its_picture_does_not_lead() {
+    let s = Setup::new();
+    let start = s.root.path().join("start.wav");
+    let event = wav::read(&s.event).unwrap();
+    wav::write(&start, &event[..40 * SR as usize]).unwrap();
+    let short = s.clip_of("short.mp4", CLIP_S, AudioKind::FromWav(start, 0.0));
+
+    let case = s.sync(&[short, s.clip("whole.mp4", 0.0)]);
+    // Only the audio tells them apart.
+    assert!((case.sources[0].duration_s - case.sources[1].duration_s).abs() < 0.2);
+    assert_offsets(&case, &[("short", 0.0), ("whole", 0.0)]);
+    let tracks = &case.sync.as_ref().unwrap().tracks;
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].source_ids, ["whole", "short"]);
+    assert_eq!(tracks[0].loudness.len(), 90);
+    assert!(s.audio("whole").is_file());
+    assert!(!s.audio("short").exists());
+}
+
+#[test]
 fn manual_offset_survives_resync() {
     let s = Setup::new();
     let mut case = s.sync(&[s.clip("a.mp4", 0.0), s.clip("b.mp4", 0.5)]);

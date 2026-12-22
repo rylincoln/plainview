@@ -14,7 +14,8 @@ pub enum AudioKind {
     LeftOnlyNoise,
     RightOnlyNoise,
     None,
-    /// The given WAV from this many seconds in; it must reach to the clip's end.
+    /// The given WAV from this many seconds in. If it ends before the clip
+    /// does, the picture runs on without audio.
     FromWav(PathBuf, f64),
 }
 

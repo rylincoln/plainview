@@ -10,7 +10,7 @@ use std::time::UNIX_EPOCH;
 use crate::case::{
     io_error, now_rfc3339, remove_if_present, Case, LogEntry, SourceFile, CASE_FILE,
 };
-use crate::correlate::same_audio;
+use crate::correlate::{same_audio, HOP_S};
 use crate::drift::DriftStatus;
 use crate::envelope::{envelope, loudness_strip};
 use crate::fingerprint::sha256_file;
@@ -293,8 +293,9 @@ fn sync_sources(case: &Case, dir: &Path, envelopes: &[Vec<f32>]) -> Result<SyncR
         &|a, b, lag_hops| same_audio(&read(a), &read(b), lag_hops),
         &|id| loudness_strip(&read(id)),
         &|id| {
-            let source = case.sources.iter().find(|s| s.id == id);
-            source.map_or(0.0, |s| s.duration_s)
+            // Not the video's duration: its audio may end sooner.
+            let input = inputs.iter().find(|i| i.id == id);
+            input.map_or(0.0, |i| i.envelope.len() as f64 * HOP_S)
         },
     );
     if let Some(e) = failure.into_inner() {

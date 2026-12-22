@@ -164,8 +164,9 @@ pub fn solve(inputs: &[SyncInput]) -> Vec<Placement> {
 ///
 /// `same(a_id, b_id, lag_hops)` returns the waveform correlation of two
 /// sources, as [`crate::correlate::same_audio`]. `loudness(id)` returns a
-/// source's loudness strip and `duration(id)` its length in seconds of local
-/// time. None is called for sources without audio, which get a track each.
+/// source's loudness strip. `duration(id)` returns the length of its audio, not
+/// of its video, in seconds of local time. None is called for sources without
+/// audio, which get a track each.
 pub fn group_tracks(
     placements: &mut [Placement],
     same: &dyn Fn(&str, &str, i64) -> f64,
