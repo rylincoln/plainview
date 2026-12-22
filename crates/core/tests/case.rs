@@ -1,0 +1,275 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use plainview_core::case::{Case, LogEntry, SourceFile};
+use plainview_core::correlate::DriftWindow;
+use plainview_core::drift::DriftStatus;
+use plainview_core::media::ChannelChoice;
+use plainview_core::sync::{Placement, SyncQuality, SyncResult, Track};
+use plainview_core::{wav, Error};
+use tempfile::TempDir;
+
+fn new_case() -> (TempDir, Case) {
+    let dir = tempfile::tempdir().unwrap();
+    let case = Case::create(dir.path(), "Test case").unwrap();
+    (dir, case)
+}
+
+fn source(id: &str, path: &str) -> SourceFile {
+    SourceFile {
+        id: id.to_string(),
+        path: PathBuf::from(path),
+        file_name: Path::new(path)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        size_bytes: 1234,
+        modified_unix: 1_700_000_000,
+        sha256: "0".repeat(64),
+        duration_s: 90.5,
+        width: 1920,
+        height: 1080,
+        has_audio: true,
+        channel: ChannelChoice::LeftOnly,
+    }
+}
+
+/// A sync with numbers that have no short decimal form.
+fn sync_of(id: &str) -> SyncResult {
+    SyncResult {
+        reference_id: id.to_string(),
+        placements: vec![Placement {
+            source_id: id.to_string(),
+            offset_s: 0.1 + 0.2,
+            rate: 1.0 / (1.0 + 1.0e-5 / 3.0),
+            synced_via: None,
+            confidence_z: Some(8_641.975 / 7.0),
+            quality: SyncQuality::Good,
+            drift: vec![DriftWindow {
+                at_s: 600.0,
+                lag_s: -0.07,
+                z: 33.3,
+            }],
+            drift_status: DriftStatus::Steady,
+            track_id: id.to_string(),
+        }],
+        tracks: vec![Track {
+            id: id.to_string(),
+            source_ids: vec![id.to_string()],
+            offset_s: 0.1 + 0.2,
+            rate: 1.0,
+            loudness: "0123".to_string(),
+        }],
+    }
+}
+
+fn assert_bad_case<T: std::fmt::Debug>(result: plainview_core::Result<T>) -> String {
+    match result {
+        Err(Error::BadCase(message)) => message,
+        other => panic!("expected BadCase, got {other:?}"),
+    }
+}
+
+#[test]
+fn create_save_open_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let case_dir = dir.path().join("not/yet/there");
+    let mut case = Case::create(&case_dir, "Test case").unwrap();
+    assert_eq!(case.schema_version, 1);
+    assert_eq!(case.name, "Test case");
+    assert_eq!(case.created.len(), "1970-01-01T00:00:00Z".len());
+    assert!(case.created.ends_with('Z'));
+    assert!(case.sources.is_empty() && case.sync.is_none());
+    assert!(case.manual_offsets.is_empty() && case.log.is_empty());
+    assert_eq!(Case::open(&case_dir).unwrap(), case);
+
+    case.sources.push(source("cam", "/a/cam.mp4"));
+    case.set_manual_offset("cam", -2.5).unwrap();
+    case.sync = Some(sync_of("cam"));
+    case.log.push(LogEntry {
+        at: case.created.clone(),
+        app_version: "0.1.0".to_string(),
+        action: "sync".to_string(),
+        detail: "one source".to_string(),
+    });
+    case.save(&case_dir).unwrap();
+
+    assert_eq!(Case::open(&case_dir).unwrap(), case);
+    assert!(case_dir.join("case.json").is_file());
+    assert!(!case_dir.join("case.json.tmp").exists());
+
+    let empty = tempfile::tempdir().unwrap();
+    let message = assert_bad_case(Case::open(empty.path()));
+    assert!(message.contains("no case"), "{message}");
+}
+
+#[test]
+fn floats_survive_reopening_exactly() {
+    let (dir, mut c) = new_case();
+    for n in 0..200 {
+        let id = format!("s{n}");
+        c.sources.push(source(&id, "/a/clip.mp4"));
+        c.set_manual_offset(&id, f64::from(n) * 1000.0 / 7.0 + 0.1)
+            .unwrap();
+    }
+    c.save(dir.path()).unwrap();
+    assert_eq!(Case::open(dir.path()).unwrap(), c);
+}
+
+#[test]
+fn create_twice_fails() {
+    let (dir, case) = new_case();
+    assert_bad_case(Case::create(dir.path(), "Other"));
+    assert_eq!(Case::open(dir.path()).unwrap(), case);
+}
+
+#[test]
+fn open_rejects_future_schema() {
+    let (dir, _) = new_case();
+    // A later schema may not have today's fields.
+    fs::write(dir.path().join("case.json"), r#"{"schema_version": 2}"#).unwrap();
+    let message = assert_bad_case(Case::open(dir.path()));
+    assert!(message.contains("version 2"), "{message}");
+}
+
+#[test]
+fn open_rejects_garbage() {
+    let (dir, _) = new_case();
+    fs::write(dir.path().join("case.json"), "not json").unwrap();
+    assert_bad_case(Case::open(dir.path()));
+}
+
+#[test]
+fn ids_are_slugs() {
+    let (_dir, c) = new_case();
+    assert_eq!(
+        c.new_source_id(Path::new("/x/Front Cam (1).MP4")),
+        "front-cam-1"
+    );
+}
+
+#[test]
+fn same_name_different_folder_gets_distinct_ids() {
+    let (dir, mut c) = new_case();
+    let d = dir.path();
+    let id1 = c.new_source_id(Path::new("/a/video.mp4"));
+    assert_eq!(id1, "video");
+    c.sources.push(source(&id1, "/a/video.mp4"));
+
+    let id2 = c.new_source_id(Path::new("/b/video.mp4"));
+    assert_eq!(id2, "video-2");
+    assert_ne!(Case::audio_path(d, "video"), Case::audio_path(d, "video-2"));
+    assert_eq!(
+        Case::audio_path(d, "video-2"),
+        d.join("derived").join("audio").join("video-2.wav")
+    );
+
+    c.sources.push(source(&id2, "/b/video.mp4"));
+    assert_eq!(c.new_source_id(Path::new("/c/Video.mov")), "video-3");
+}
+
+#[test]
+fn unnameable_stem() {
+    let (_dir, c) = new_case();
+    assert_eq!(c.new_source_id(Path::new("/x/你好.mp4")), "source");
+}
+
+#[test]
+fn remove_clears_sync_and_manual() {
+    let (_dir, mut c) = new_case();
+    c.sources.push(source("a", "/a/a.mp4"));
+    c.sources.push(source("b", "/a/b.mp4"));
+    c.set_manual_offset("a", 1.0).unwrap();
+    c.set_manual_offset("b", 2.0).unwrap();
+    c.sync = Some(sync_of("a"));
+
+    let before = c.clone();
+    assert!(!c.remove_source("nope"));
+    assert_eq!(c, before);
+
+    assert!(c.remove_source("a"));
+    assert_eq!(c.sources, [source("b", "/a/b.mp4")]);
+    assert!(c.sync.is_none());
+    assert_eq!(c.manual_offsets.keys().collect::<Vec<_>>(), ["b"]);
+}
+
+#[test]
+fn manual_offset_unknown_id() {
+    let (_dir, mut c) = new_case();
+    c.sources.push(source("a", "/a/a.mp4"));
+    c.sync = Some(sync_of("a"));
+    let before = c.clone();
+    assert_bad_case(c.set_manual_offset("nope", 1.0));
+    // JSON has no way to write these, so the case could not be reopened.
+    assert_bad_case(c.set_manual_offset("a", f64::NAN));
+    assert_bad_case(c.set_manual_offset("a", f64::INFINITY));
+    assert_eq!(c, before);
+
+    c.set_manual_offset("a", -3.25).unwrap();
+    assert_eq!(c.manual_offsets["a"], -3.25);
+    assert!(c.sync.is_none());
+}
+
+#[test]
+fn wav_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("derived/audio/clip.wav");
+    let samples = [0, 1, -1, i16::MAX, i16::MIN, 1234];
+
+    wav::write(&path, &samples).unwrap();
+    assert_eq!(wav::read(&path).unwrap(), samples);
+    assert!(!dir.path().join("derived/audio/clip.wav.part").exists());
+
+    wav::write(&path, &[]).unwrap();
+    assert!(wav::read(&path).unwrap().is_empty());
+
+    let missing = dir.path().join("missing.wav");
+    assert!(matches!(wav::read(&missing), Err(Error::Io { path, .. }) if path == missing));
+}
+
+#[test]
+fn wav_wrong_format_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stereo.wav");
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: 44_100,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+    for sample in [1_i16, 2, 3, 4] {
+        writer.write_sample(sample).unwrap();
+    }
+    writer.finalize().unwrap();
+
+    let message = assert_bad_case(wav::read(&path));
+    assert!(message.contains("stereo.wav"), "{message}");
+    assert!(message.contains("44100 Hz, 2 channel"), "{message}");
+
+    let garbage = dir.path().join("garbage.wav");
+    fs::write(&garbage, "not a wave file at all").unwrap();
+    assert_bad_case(wav::read(&garbage));
+}
+
+#[test]
+fn case_json_is_pretty_and_stable() {
+    let (dir, mut c) = new_case();
+    let json = dir.path().join("case.json");
+    for id in ["b", "c", "a"] {
+        c.sources.push(source(id, "/a/clip.mp4"));
+        c.set_manual_offset(id, 1.5).unwrap();
+    }
+    c.sync = Some(sync_of("a"));
+
+    c.save(dir.path()).unwrap();
+    let first = fs::read(&json).unwrap();
+    Case::open(dir.path()).unwrap().save(dir.path()).unwrap();
+    assert_eq!(fs::read(&json).unwrap(), first);
+
+    let text = String::from_utf8(first).unwrap();
+    assert!(text.starts_with("{\n  \"schema_version\": 1,\n"), "{text}");
+    assert!(text.ends_with("}\n"));
+    assert!(text.contains("\"manual_offsets\": {\n    \"a\": 1.5,\n    \"b\": 1.5,"));
+}
