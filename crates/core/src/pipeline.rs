@@ -82,7 +82,6 @@ pub fn import_and_sync(
         log_stage(&mut case, case_dir, "sync", &ids)?;
         progress(sync_progress(1));
     }
-    remove_shared_audio(&case, case_dir)?;
     Ok(case)
 }
 
@@ -219,7 +218,7 @@ fn fingerprint_sources(
     Ok(())
 }
 
-/// Decodes every source whose audio is needed but not on disk. Returns the
+/// Decodes every source that has audio but none on disk. Returns the
 /// envelope of each source if the case is to be synced, and nothing otherwise.
 fn decode_sources(
     case: &mut Case,
@@ -233,7 +232,7 @@ fn decode_sources(
     for i in 0..case.sources.len() {
         let id = case.sources[i].id.clone();
         let path = Case::audio_path(dir, &id);
-        let samples = if !case.sources[i].has_audio || is_shared(case, &id) {
+        let samples = if !case.sources[i].has_audio {
             Vec::new()
         } else if !path.try_exists().map_err(|e| io_error(&path, e))? {
             let mut report = |done| {
@@ -396,23 +395,6 @@ fn apply_manual_offsets(placements: &mut [Placement], manual: &BTreeMap<String, 
     for p in &mut placed {
         p.offset_s -= earliest;
     }
-}
-
-/// Whether the case is synced and this source's audio is covered by that of
-/// another one, the lead of its track.
-fn is_shared(case: &Case, id: &str) -> bool {
-    case.sync
-        .iter()
-        .flat_map(|sync| &sync.tracks)
-        .any(|t| t.id != id && t.source_ids.iter().any(|member| member == id))
-}
-
-/// Deletes the audio of every source that shares another one's track.
-fn remove_shared_audio(case: &Case, dir: &Path) -> Result<()> {
-    case.sources
-        .iter()
-        .filter(|s| is_shared(case, &s.id))
-        .try_for_each(|s| remove_audio(dir, &s.id))
 }
 
 /// Deletes a source's derived audio, finished or not.

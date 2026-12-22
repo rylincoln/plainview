@@ -150,8 +150,7 @@ fn syncs_three_clips() {
     // c ends 20 s after a, so its audio is not all in a's.
     let tracks: Vec<_> = sync.tracks.iter().map(|t| &t.source_ids[..]).collect();
     assert_eq!(tracks, [&["a", "b"][..], &["c"]]);
-    assert!(s.audio("a").is_file() && !s.audio("b").exists());
-    assert!(s.audio("c").is_file());
+    assert!(["a", "b", "c"].iter().all(|id| s.audio(id).is_file()));
 
     assert_eq!(actions(&case), ["fingerprint", "decode", "sync"]);
     for entry in &case.log {
@@ -199,7 +198,7 @@ fn sources_are_untouched() {
 #[test]
 fn second_run_does_no_work() {
     let s = Setup::new();
-    // The second clip repeats the first one's audio, so its WAV is gone.
+    // The second clip repeats the first one's audio.
     let clips = [s.clip("a.mp4", 0.0), s.clip("b.mp4", 0.0)];
     let first = s.sync(&clips);
     let bytes = fs::read(s.json()).unwrap();
@@ -228,8 +227,7 @@ fn adding_a_clip_later_resyncs() {
     assert_offsets(&three, &[("a", 5.0), ("b", 5.5), ("c", 0.0)]);
     assert_eq!(three.sources[..2], two.sources);
     assert_eq!(stages(&steps, Stage::Fingerprint), ["c"]);
-    // b shares a's track, so its audio was not kept.
-    assert_eq!(stages(&steps, Stage::Decode), ["b", "c"]);
+    assert_eq!(stages(&steps, Stage::Decode), ["c"]);
     let sync = three.sync.unwrap();
     assert_eq!(sync.tracks.len(), 2);
     assert_eq!(sync.tracks[0].source_ids, ["a", "b"]);
@@ -296,7 +294,7 @@ fn only_audioless_clips() {
 }
 
 #[test]
-fn twin_audio_is_grouped_and_extra_wav_removed() {
+fn twins_share_a_track_and_both_keep_their_audio() {
     let s = Setup::new();
     let case = s.sync(&[s.clip("a.mp4", 3.0), s.clip("b.mp4", 3.0)]);
     let tracks = &case.sync.as_ref().unwrap().tracks;
@@ -304,8 +302,26 @@ fn twin_audio_is_grouped_and_extra_wav_removed() {
     assert_eq!(tracks[0].id, "a");
     assert_eq!(tracks[0].source_ids, ["a", "b"]);
     assert_eq!(tracks[0].loudness.len(), 90);
-    assert!(s.audio("a").is_file());
-    assert!(!s.audio("b").exists());
+    assert!(s.audio("a").is_file() && s.audio("b").is_file());
+
+    // Nor is either decoded again.
+    let (again, steps) = s.run(&[]);
+    assert_eq!(again.unwrap().log, case.log);
+    assert!(steps.is_empty(), "{steps:?}");
+    assert!(s.audio("a").is_file() && s.audio("b").is_file());
+}
+
+#[test]
+fn a_track_members_missing_audio_is_decoded_again() {
+    let s = Setup::new();
+    let before = s.sync(&[s.clip("a.mp4", 3.0), s.clip("b.mp4", 3.0)]);
+    let audio = fs::read(s.audio("b")).unwrap();
+    fs::remove_file(s.audio("b")).unwrap();
+
+    let (after, steps) = s.run(&[]);
+    assert_eq!(after.unwrap().sync, before.sync);
+    assert_eq!(stages(&steps, Stage::Decode), ["b"]);
+    assert_eq!(fs::read(s.audio("b")).unwrap(), audio);
 }
 
 #[test]
@@ -324,15 +340,14 @@ fn full_recording_replaces_an_excerpt_added_before_it() {
     assert_eq!(tracks[0].offset_s, 0.0);
     assert_eq!(tracks[0].loudness.len(), 90);
     assert_eq!(placement(&case, "excerpt").track_id, "full");
-    assert!(s.audio("full").is_file());
-    assert!(!s.audio("excerpt").exists());
+    assert!(s.audio("full").is_file() && s.audio("excerpt").is_file());
 
-    // The excerpt leads again once the full recording is gone, and gets back
-    // the audio that was deleted.
+    // The excerpt leads again once the full recording is gone.
     case.remove_source("full");
     case.save(&s.case_dir()).unwrap();
-    let case = s.sync(&[]);
-    assert_eq!(case.sync.unwrap().tracks[0].id, "excerpt");
+    let (case, steps) = s.run(&[]);
+    assert_eq!(case.unwrap().sync.unwrap().tracks[0].id, "excerpt");
+    assert!(stages(&steps, Stage::Decode).is_empty());
     assert!(s.audio("excerpt").is_file());
 }
 
@@ -352,8 +367,7 @@ fn audio_that_ends_before_its_picture_does_not_lead() {
     assert_eq!(tracks.len(), 1);
     assert_eq!(tracks[0].source_ids, ["whole", "short"]);
     assert_eq!(tracks[0].loudness.len(), 90);
-    assert!(s.audio("whole").is_file());
-    assert!(!s.audio("short").exists());
+    assert!(s.audio("whole").is_file() && s.audio("short").is_file());
 }
 
 #[test]
@@ -420,7 +434,6 @@ fn a_hand_placed_twin_keeps_its_own_track() {
         let s = Setup::new();
         let mut case = s.sync(&[s.clip("a.mp4", 3.0), s.clip("b.mp4", 3.0)]);
         assert_eq!(case.sync.as_ref().unwrap().tracks.len(), 1);
-        assert!(!s.audio("b").exists());
 
         // Even where it was: placed by hand is placed by hand.
         case.set_manual_offset(moved, 0.0).unwrap();

@@ -118,7 +118,7 @@ pub fn same_audio(xa: &[i16], xb: &[i16], lag_hops: i64) -> f64 {
         &xb[start_b..start_b + len],
     );
     match window {
-        Window::Compared(score) => score,
+        Window::Compared { score, .. } => score,
         Window::OneSilent | Window::BothSilent => 0.0,
     }
 }
@@ -137,9 +137,11 @@ pub struct Recording<'a> {
 /// throughout their overlap, as the lowest score of its 30 s chunks; scores
 /// are those of [`same_audio`].
 ///
-/// Chunks that are silent in both recordings are skipped. One that is silent
-/// in only one of them makes the result 0.0, as do an overlap of a second or
-/// less and one without any sound. No more than one chunk of each recording is
+/// Chunks that are silent in both recordings are skipped. A chunk, or a single
+/// second within one, that is silent in only one of them makes the result 0.0,
+/// however faint the other is there: next to loud audio, a missing quiet
+/// stretch hardly lowers the score. So do an overlap of a second or less and
+/// one without any sound. No more than one chunk of each recording is
 /// read at a time.
 pub fn same_audio_overall(a: &Recording, b: &Recording, lag_hops: i64) -> Result<f64> {
     let Some(overlap) = Overlap::new(a.len, b.len, lag_hops) else {
@@ -156,13 +158,16 @@ pub fn same_audio_overall(a: &Recording, b: &Recording, lag_hops: i64) -> Result
             COMPARE_LEN
         };
         let (from_a, len_a) = overlap.padded_a(start, len);
-        let window = compare(
-            &(a.read)(from_a, len_a)?,
-            overlap.start_a + start - from_a,
-            &(b.read)(overlap.start_b + start, len)?,
-        );
-        match window {
-            Window::Compared(score) => lowest = Some(lowest.map_or(score, |l| l.min(score))),
+        let padded_a = (a.read)(from_a, len_a)?;
+        let lead = overlap.start_a + start - from_a;
+        let chunk_b = (b.read)(overlap.start_b + start, len)?;
+        match compare(&padded_a, lead, &chunk_b) {
+            Window::Compared { score, shift } => {
+                if has_one_sided_silence(&padded_a, lead as i64 + shift, &chunk_b) {
+                    return Ok(0.0);
+                }
+                lowest = Some(lowest.map_or(score, |l| l.min(score)));
+            }
             Window::OneSilent => return Ok(0.0),
             Window::BothSilent => {}
         }
@@ -209,8 +214,13 @@ impl Overlap {
 enum Window {
     BothSilent,
     OneSilent,
-    /// Peak normalised correlation.
-    Compared(f64),
+    Compared {
+        /// Peak normalised correlation.
+        score: f64,
+        /// Where the peak is, in samples: how much later in `a` than expected
+        /// the audio of `b` is found.
+        shift: i64,
+    },
 }
 
 /// Compares `b` with the part of `padded_a` that starts at `lead`, searching
@@ -230,12 +240,32 @@ fn compare(padded_a: &[i16], lead: usize, b: &[i16]) -> Window {
     a.resize(b.len() + 2 * COMPARE_PAD, 0.0);
 
     let energy_b = energy(&b);
-    let score = correlate_valid(&a, &b)
+    let scores: Vec<f64> = correlate_valid(&a, &b)
         .into_iter()
         .zip(sliding_energy(&a, b.len()))
         .map(|(c, energy_a)| c / ((energy_a * energy_b).sqrt() + 1e-9))
-        .fold(f64::NEG_INFINITY, f64::max);
-    Window::Compared(score)
+        .collect();
+    let (at, score) = peak(&scores).expect("a is longer than b");
+    Window::Compared {
+        score,
+        shift: at as i64 - COMPARE_PAD as i64,
+    }
+}
+
+/// Whether any second of `b` is silent where `a` is not, or the other way
+/// round, with `b[0]` lined up with `a[start_a]`. `b` is at least a second
+/// long; the part of a second at its end is checked along with what precedes
+/// it. Where `b` reaches past either end of `a`, only the rest is compared.
+fn has_one_sided_silence(a: &[i16], start_a: i64, b: &[i16]) -> bool {
+    const SECOND: usize = SR as usize;
+    let last = b.len() - SECOND;
+    let within_a = |at: usize| (start_a + at as i64).clamp(0, a.len() as i64) as usize;
+    (0..last).step_by(SECOND).chain([last]).any(|at| {
+        let second_a = &a[within_a(at)..within_a(at + SECOND)];
+        // Each second has its own mean removed, as a mute may leave a
+        // constant level.
+        is_silent(&centred(second_a)) != is_silent(&centred(&b[at..at + SECOND]))
+    })
 }
 
 /// Whether the RMS of centred `x` is below [`SILENT_RMS`].

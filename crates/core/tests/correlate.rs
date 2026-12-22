@@ -216,6 +216,63 @@ fn overall_ignores_stretches_silent_in_both() {
     assert!(score > 0.99, "score = {score}");
 }
 
+/// 90 s in which every 30 s has 5 s of loud noise, then 25 s of quiet noise.
+fn mostly_quiet() -> Vec<i16> {
+    let second = SR as usize;
+    let mut x = noise_audio(1, 90 * second);
+    for (i, sample) in x.iter_mut().enumerate() {
+        if i / second % 30 >= 5 {
+            *sample /= 10;
+        }
+    }
+    x
+}
+
+#[test]
+fn overall_differs_when_only_the_quiet_stretches_are_muted() {
+    let x = mostly_quiet();
+    let cut = (0..3).fold(x.clone(), |cut, n| muted(&cut, 30 * n + 5, 30 * n + 30));
+    assert_eq!(overall(&x, &cut, 0), 0.0);
+    assert_eq!(overall(&cut, &x, 0), 0.0);
+}
+
+#[test]
+fn overall_differs_when_a_few_seconds_are_muted() {
+    let x = mostly_quiet();
+    // Loud, quiet, and the last seconds of all.
+    for (from_s, to_s) in [(31, 34), (45, 48), (87, 90)] {
+        let cut = muted(&x, from_s, to_s);
+        assert_eq!(overall(&x, &cut, 0), 0.0, "{from_s} s to {to_s} s");
+        assert_eq!(overall(&cut, &x, 0), 0.0, "{from_s} s to {to_s} s");
+        // The same where the recordings start at different times.
+        let later = &cut[700 * HOP..];
+        assert_eq!(overall(&x, later, 700), 0.0, "{from_s} s to {to_s} s");
+        assert_eq!(overall(later, &x, -700), 0.0, "{from_s} s to {to_s} s");
+    }
+}
+
+#[test]
+fn overall_sees_a_mute_that_leaves_a_constant_level() {
+    let x = mostly_quiet();
+    let mut cut = x.clone();
+    cut[45 * SR as usize..48 * SR as usize].fill(12);
+    assert_eq!(overall(&x, &cut, 0), 0.0);
+}
+
+#[test]
+fn overall_same_for_identical_quiet_stretches() {
+    let x = mostly_quiet();
+    let score = overall(&x, &x, 0);
+    assert!(score > 0.99, "score = {score}");
+    // Silence in both does not count against them, even at a lag that is
+    // slightly off.
+    let gaps = muted(&muted(&x, 10, 20), 62, 64);
+    for (a, b) in [(&gaps[..], &gaps[..]), (&gaps[90..], &gaps[..])] {
+        let score = overall(a, b, 0);
+        assert!(score > 0.98, "score = {score}");
+    }
+}
+
 #[test]
 fn overall_too_short_is_zero() {
     let x = noise_audio(1, SR as usize / 2);
