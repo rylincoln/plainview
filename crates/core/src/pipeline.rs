@@ -15,7 +15,7 @@ use crate::drift::DriftStatus;
 use crate::envelope::{envelope, loudness_strip};
 use crate::fingerprint::sha256_file;
 use crate::media::{decode_mono, probe, ChannelChoice, Probe, Tools};
-use crate::sync::{group_tracks, solve, SyncInput, SyncQuality, SyncResult};
+use crate::sync::{group_tracks, solve, Placement, SyncInput, SyncQuality, SyncResult};
 use crate::{wav, Error, Result};
 
 /// Audio with a lower overall RMS than this counts as no audio.
@@ -292,6 +292,10 @@ fn sync_sources(case: &Case, dir: &Path, envelopes: &[Vec<f32>]) -> Result<SyncR
         &mut placements,
         &|a, b, lag_hops| same_audio(&read(a), &read(b), lag_hops),
         &|id| loudness_strip(&read(id)),
+        &|id| {
+            let source = case.sources.iter().find(|s| s.id == id);
+            source.map_or(0.0, |s| s.duration_s)
+        },
     );
     if let Some(e) = failure.into_inner() {
         return Err(e);
@@ -307,7 +311,8 @@ fn sync_sources(case: &Case, dir: &Path, envelopes: &[Vec<f32>]) -> Result<SyncR
 }
 
 /// Moves the hand-placed sources, then starts the timeline at the earliest
-/// placement again.
+/// placement again. Sources with neither audio nor a manual offset are not
+/// really placed: they have no say in this and stay at 0.
 fn apply_manual_offsets(sync: &mut SyncResult, manual: &BTreeMap<String, f64>) {
     // The first source comes first, so that the others follow it if it has
     // been moved from where it was solved to be.
@@ -329,23 +334,26 @@ fn apply_manual_offsets(sync: &mut SyncResult, manual: &BTreeMap<String, f64>) {
         }
     }
 
+    let is_placed = |p: &Placement| p.quality != SyncQuality::NoAudio;
     let earliest = sync
         .placements
         .iter()
+        .filter(|p| is_placed(p))
         .map(|p| p.offset_s)
         .fold(f64::INFINITY, f64::min);
-    for p in &mut sync.placements {
+    for p in sync.placements.iter_mut().filter(|p| is_placed(p)) {
         p.offset_s -= earliest;
     }
     for track in &mut sync.tracks {
-        if let Some(first) = sync.placements.iter().find(|p| p.source_id == track.id) {
-            track.offset_s = first.offset_s;
-            track.rate = first.rate;
+        if let Some(lead) = sync.placements.iter().find(|p| p.source_id == track.id) {
+            track.offset_s = lead.offset_s;
+            track.rate = lead.rate;
         }
     }
 }
 
-/// Whether the case is synced and another source's audio stands for this one's.
+/// Whether the case is synced and this source's audio is covered by that of
+/// another one, the lead of its track.
 fn is_shared(case: &Case, id: &str) -> bool {
     case.sync
         .iter()

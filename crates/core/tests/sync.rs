@@ -205,8 +205,8 @@ fn no_inputs() {
 fn twins_share_a_track() {
     let mut placed = [
         placement("a", 1.5, 1.00005, SyncQuality::Good),
-        placement("b", 0.25, 1.0, SyncQuality::Manual),
-        placement("c", 91.0, 1.0, SyncQuality::Good),
+        placement("b", 0.75, 1.0, SyncQuality::Manual),
+        placement("c", 2.0, 1.0, SyncQuality::Good),
     ];
     let calls = RefCell::new(Vec::new());
     let same = |x: &str, y: &str, lag: i64| {
@@ -218,7 +218,12 @@ fn twins_share_a_track() {
         }
     };
 
-    let tracks = group_tracks(&mut placed, &same, &|id| format!("loudness of {id}"));
+    let tracks = group_tracks(
+        &mut placed,
+        &same,
+        &|id| format!("loudness of {id}"),
+        &|_| 100.0,
+    );
 
     assert_eq!(tracks.len(), 2);
     assert_eq!(tracks[0].id, "a");
@@ -229,12 +234,12 @@ fn twins_share_a_track() {
     assert_eq!(tracks[1].source_ids, ["c"]);
     let track_ids: Vec<&str> = placed.iter().map(|p| p.track_id.as_str()).collect();
     assert_eq!(track_ids, ["a", "a", "c"]);
-    // Only first members are compared, at the candidate's lag against them.
+    // Only leads are compared, at the candidate's lag against them.
     assert_eq!(
         calls.into_inner(),
         [
-            ("a".to_string(), "b".to_string(), -125),
-            ("a".to_string(), "c".to_string(), 8_950),
+            ("a".to_string(), "b".to_string(), -75),
+            ("a".to_string(), "c".to_string(), 50),
         ]
     );
 }
@@ -254,6 +259,10 @@ fn cameras_without_audio_get_their_own_silent_tracks() {
             assert_eq!(id, "a", "loudness asked for a camera without audio");
             "012".to_string()
         },
+        &|id| {
+            assert_eq!(id, "a", "duration asked for a camera without audio");
+            100.0
+        },
     );
 
     let summary: Vec<(&str, &str)> = tracks
@@ -261,4 +270,97 @@ fn cameras_without_audio_get_their_own_silent_tracks() {
         .map(|t| (t.id.as_str(), t.loudness.as_str()))
         .collect();
     assert_eq!(summary, [("x", ""), ("a", "012"), ("y", "")]);
+}
+
+/// Groups recordings that all carry the same audio, given as id, offset and
+/// duration. Returns the members of each track.
+fn group_same(spans: &[(&str, f64, f64)]) -> Vec<Vec<String>> {
+    let mut placed: Vec<Placement> = spans
+        .iter()
+        .map(|&(id, offset_s, _)| placement(id, offset_s, 1.0, SyncQuality::Good))
+        .collect();
+    let duration = |id: &str| spans.iter().find(|s| s.0 == id).unwrap().2;
+    let tracks = group_tracks(&mut placed, &|_, _, _| 1.0, &|_| String::new(), &duration);
+    for track in &tracks {
+        assert_eq!(track.id, track.source_ids[0]);
+        for p in &placed {
+            assert_eq!(
+                track.source_ids.contains(&p.source_id),
+                p.track_id == track.id
+            );
+        }
+    }
+    tracks.into_iter().map(|t| t.source_ids).collect()
+}
+
+#[test]
+fn equal_spans_keep_the_first_as_lead() {
+    let tracks = group_same(&[("a", 0.5, 100.0), ("b", 0.5, 100.0), ("c", 0.0, 100.8)]);
+    assert_eq!(tracks, [["a", "b", "c"]]);
+}
+
+#[test]
+fn a_longer_recording_takes_over_the_lead() {
+    let mut placed = [
+        placement("clip", 40.0, 1.0, SyncQuality::Good),
+        placement("twin", 40.2, 1.0, SyncQuality::Good),
+        // Its rate makes it last 100 s of timeline.
+        placement("full", 10.0, 1.5, SyncQuality::Good),
+        placement("late", 60.0, 1.0, SyncQuality::Good),
+    ];
+    let calls = RefCell::new(Vec::new());
+    let same = |x: &str, y: &str, lag: i64| {
+        calls.borrow_mut().push((x.to_string(), y.to_string(), lag));
+        0.95
+    };
+    let duration = |id: &str| if id == "full" { 150.0 } else { 30.0 };
+
+    let tracks = group_tracks(
+        &mut placed,
+        &same,
+        &|id| format!("loudness of {id}"),
+        &duration,
+    );
+
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].id, "full");
+    assert_eq!(tracks[0].source_ids, ["full", "clip", "twin", "late"]);
+    assert_eq!((tracks[0].offset_s, tracks[0].rate), (10.0, 1.5));
+    assert_eq!(tracks[0].loudness, "loudness of full");
+    assert!(placed.iter().all(|p| p.track_id == "full"));
+    let call = |x: &str, y: &str, lag| (x.to_string(), y.to_string(), lag);
+    assert_eq!(
+        calls.into_inner(),
+        [
+            call("clip", "twin", 20),
+            call("clip", "full", -3_000),
+            call("full", "late", 5_000),
+        ]
+    );
+}
+
+#[test]
+fn partly_overlapping_twins_stay_separate() {
+    let tracks = group_same(&[("a", 0.0, 90.0), ("b", 20.0, 90.0)]);
+    assert_eq!(tracks, [["a"], ["b"]]);
+}
+
+#[test]
+fn a_lead_may_miss_up_to_a_second_at_each_end() {
+    // All but the last overrun the lead at one end only.
+    for (start, end, grouped) in [
+        (9.1, 50.0, true),
+        (8.9, 50.0, false),
+        (50.0, 110.9, true),
+        (50.0, 111.1, false),
+        (9.1, 110.9, true),
+    ] {
+        let tracks = group_same(&[("a", 10.0, 100.0), ("b", start, end - start)]);
+        let expected: &[&[&str]] = if grouped {
+            &[&["a", "b"]]
+        } else {
+            &[&["a"], &["b"]]
+        };
+        assert_eq!(tracks, expected, "{start} to {end}");
+    }
 }

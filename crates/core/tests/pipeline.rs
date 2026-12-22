@@ -165,6 +165,12 @@ fn syncs_three_clips() {
     }
     assert_eq!(Case::open(&s.case_dir()).unwrap(), case);
 
+    // c ends 20 s after a, so its audio is not all in a's.
+    let tracks: Vec<_> = sync.tracks.iter().map(|t| &t.source_ids[..]).collect();
+    assert_eq!(tracks, [&["a", "b"][..], &["c"]]);
+    assert!(s.audio("a").is_file() && !s.audio("b").exists());
+    assert!(s.audio("c").is_file());
+
     assert_eq!(actions(&case), ["fingerprint", "decode", "sync"]);
     for entry in &case.log {
         assert_eq!(entry.app_version, env!("CARGO_PKG_VERSION"));
@@ -243,7 +249,8 @@ fn adding_a_clip_later_resyncs() {
     // b shares a's track, so its audio was not kept.
     assert_eq!(stages(&steps, Stage::Decode), ["b", "c"]);
     let sync = three.sync.unwrap();
-    assert_eq!(sync.tracks.len(), 1);
+    assert_eq!(sync.tracks.len(), 2);
+    assert_eq!(sync.tracks[0].source_ids, ["a", "b"]);
     assert_eq!(sync.tracks[0].offset_s, sync.placements[0].offset_s);
 }
 
@@ -320,9 +327,37 @@ fn twin_audio_is_grouped_and_extra_wav_removed() {
 }
 
 #[test]
+fn full_recording_replaces_an_excerpt_added_before_it() {
+    let s = Setup::new();
+    let excerpt = AudioKind::FromWav(s.event.clone(), 40.0);
+    s.sync(&[s.clip_of("excerpt.mp4", 30.0, excerpt)]);
+    assert!(s.audio("excerpt").is_file());
+
+    let mut case = s.sync(&[s.clip("full.mp4", 0.0)]);
+    assert_offsets(&case, &[("excerpt", 40.0), ("full", 0.0)]);
+    let tracks = &case.sync.as_ref().unwrap().tracks;
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].id, "full");
+    assert_eq!(tracks[0].source_ids, ["full", "excerpt"]);
+    assert_eq!(tracks[0].offset_s, 0.0);
+    assert_eq!(tracks[0].loudness.len(), 90);
+    assert_eq!(placement(&case, "excerpt").track_id, "full");
+    assert!(s.audio("full").is_file());
+    assert!(!s.audio("excerpt").exists());
+
+    // The excerpt leads again once the full recording is gone, and gets back
+    // the audio that was deleted.
+    case.remove_source("full");
+    case.save(&s.case_dir()).unwrap();
+    let case = s.sync(&[]);
+    assert_eq!(case.sync.unwrap().tracks[0].id, "excerpt");
+    assert!(s.audio("excerpt").is_file());
+}
+
+#[test]
 fn manual_offset_survives_resync() {
     let s = Setup::new();
-    let mut case = s.sync(&[s.clip("a.mp4", 0.0), s.clip("b.mp4", 20.0)]);
+    let mut case = s.sync(&[s.clip("a.mp4", 0.0), s.clip("b.mp4", 0.5)]);
     case.set_manual_offset("b", 12.5).unwrap();
     case.save(&s.case_dir()).unwrap();
 
@@ -372,6 +407,28 @@ fn manual_offset_moves_the_timeline_start() {
     let case = s.sync(&[]);
     assert_offsets(&case, &[("a", 7.0), ("b", 0.0)]);
     assert_eq!(placement(&case, "a").quality, SyncQuality::Manual);
+}
+
+#[test]
+fn clips_without_audio_do_not_hold_the_timeline_start() {
+    let s = Setup::new();
+    let mute = s.clip_of("mute.mp4", 2.0, AudioKind::None);
+    let mut case = s.sync(&[s.clip("a.mp4", 10.0), s.clip("b.mp4", 0.0), mute]);
+    assert_offsets(&case, &[("a", 10.0), ("b", 0.0), ("mute", 0.0)]);
+
+    for (b_after_a, a_start) in [(-7.0, 7.0), (-15.0, 15.0)] {
+        case.set_manual_offset("b", b_after_a).unwrap();
+        case.save(&s.case_dir()).unwrap();
+        case = s.sync(&[]);
+        assert_offsets(&case, &[("a", a_start), ("b", 0.0), ("mute", 0.0)]);
+        assert_eq!(placement(&case, "mute").offset_s, 0.0);
+    }
+
+    // Once placed by hand, it counts like any other.
+    case.set_manual_offset("mute", -20.0).unwrap();
+    case.save(&s.case_dir()).unwrap();
+    let case = s.sync(&[]);
+    assert_offsets(&case, &[("a", 20.0), ("b", 5.0), ("mute", 0.0)]);
 }
 
 #[test]
@@ -467,7 +524,6 @@ fn reused_id_never_gets_the_old_audio() {
     let s = Setup::new();
     let old = s.clip("one/cam.mp4", 20.0);
     let other = s.clip("other.mp4", 0.0);
-    // The old clip comes first, so that its WAV is the one kept.
     let mut case = s.sync(&[old, other]);
     assert_offsets(&case, &[("cam", 20.0), ("other", 0.0)]);
     assert!(case.remove_source("cam"));

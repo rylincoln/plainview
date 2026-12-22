@@ -14,6 +14,10 @@ pub const LOW_CONFIDENCE_Z: f64 = 12.0;
 /// Waveform correlation above which two recordings carry the same audio.
 const SAME_AUDIO: f64 = 0.9;
 
+/// How much of a recording, in seconds at each end, the lead of its track may
+/// miss.
+const COVER_SLACK_S: f64 = 1.0;
+
 /// How far a placement can be trusted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -67,6 +71,14 @@ impl Placement {
         local / self.rate + self.offset_s
     }
 
+    /// Whether this recording spans `other` on the timeline, give or take
+    /// [`COVER_SLACK_S`] at each end. Durations are in local time.
+    fn covers(&self, duration_s: f64, other: &Placement, other_duration_s: f64) -> bool {
+        let end = self.timeline_at(duration_s);
+        let other_end = other.timeline_at(other_duration_s);
+        self.offset_s <= other.offset_s + COVER_SLACK_S && end >= other_end - COVER_SLACK_S
+    }
+
     /// A placement at the start of the timeline, linked to nothing.
     fn unlinked(id: &str, quality: SyncQuality, drift_status: DriftStatus) -> Self {
         Self {
@@ -86,13 +98,14 @@ impl Placement {
 /// One audio recording, shared by every source that carries it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Track {
-    /// Id of the first member.
+    /// Id of the lead.
     pub id: String,
+    /// The lead, whose recording covers all the others, then the others.
     pub source_ids: Vec<String>,
-    /// Placement of the first member.
+    /// Placement of the lead.
     pub offset_s: f64,
     pub rate: f64,
-    /// Loudness strip; empty when there is no audio.
+    /// Loudness strip of the lead; empty when there is no audio.
     pub loudness: String,
 }
 
@@ -145,48 +158,72 @@ pub fn solve(inputs: &[SyncInput]) -> Vec<Placement> {
 /// Groups recordings that carry the very same audio into tracks, and sets each
 /// placement's `track_id`.
 ///
+/// A recording joins a track only if it covers the track's lead or the lead
+/// covers it, so that the lead's audio can stand for every member's. One that
+/// covers the lead without being covered by it becomes the new lead.
+///
 /// `same(a_id, b_id, lag_hops)` returns the waveform correlation of two
 /// sources, as [`crate::correlate::same_audio`]. `loudness(id)` returns a
-/// source's loudness strip. Neither is called for sources without audio, which
-/// get a track each.
+/// source's loudness strip and `duration(id)` its length in seconds of local
+/// time. None is called for sources without audio, which get a track each.
 pub fn group_tracks(
     placements: &mut [Placement],
     same: &dyn Fn(&str, &str, i64) -> f64,
     loudness: &dyn Fn(&str) -> String,
+    duration: &dyn Fn(&str) -> f64,
 ) -> Vec<Track> {
-    let mut tracks: Vec<Track> = Vec::new();
-    // Indices of the tracks that have audio to compare with.
-    let mut audible: Vec<usize> = Vec::new();
-    for p in placements {
-        let has_audio = p.quality != SyncQuality::NoAudio;
-        let twin = audible.iter().copied().find(|&t| {
-            let first = &tracks[t];
-            let lag_hops = ((p.offset_s - first.offset_s) / HOP_S).round() as i64;
-            has_audio && same(&first.id, &p.source_id, lag_hops) > SAME_AUDIO
-        });
-        if let Some(t) = twin {
-            tracks[t].source_ids.push(p.source_id.clone());
-            p.track_id = tracks[t].id.clone();
-            continue;
+    // Indices of each track's members, the lead first.
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for (i, p) in placements.iter().enumerate() {
+        let mut joined = false;
+        if p.quality != SyncQuality::NoAudio {
+            let duration_s = duration(&p.source_id);
+            for group in &mut groups {
+                let lead = &placements[group[0]];
+                if lead.quality == SyncQuality::NoAudio {
+                    continue;
+                }
+                let lead_duration_s = duration(&lead.source_id);
+                let covered = lead.covers(lead_duration_s, p, duration_s);
+                if !covered && !p.covers(duration_s, lead, lead_duration_s) {
+                    continue;
+                }
+                let lag_hops = ((p.offset_s - lead.offset_s) / HOP_S).round() as i64;
+                if same(&lead.source_id, &p.source_id, lag_hops) > SAME_AUDIO {
+                    group.insert(if covered { group.len() } else { 0 }, i);
+                    joined = true;
+                    break;
+                }
+            }
         }
-
-        if has_audio {
-            audible.push(tracks.len());
+        if !joined {
+            groups.push(vec![i]);
         }
-        tracks.push(Track {
-            id: p.source_id.clone(),
-            source_ids: vec![p.source_id.clone()],
-            offset_s: p.offset_s,
-            rate: p.rate,
-            loudness: if has_audio {
-                loudness(&p.source_id)
-            } else {
-                String::new()
-            },
-        });
-        p.track_id = p.source_id.clone();
     }
-    tracks
+
+    groups
+        .into_iter()
+        .map(|group| {
+            let lead = placements[group[0]].clone();
+            for &i in &group {
+                placements[i].track_id = lead.source_id.clone();
+            }
+            Track {
+                source_ids: group
+                    .iter()
+                    .map(|&i| placements[i].source_id.clone())
+                    .collect(),
+                offset_s: lead.offset_s,
+                rate: lead.rate,
+                loudness: if lead.quality == SyncQuality::NoAudio {
+                    String::new()
+                } else {
+                    loudness(&lead.source_id)
+                },
+                id: lead.source_id,
+            }
+        })
+        .collect()
 }
 
 /// Lags between every two of the inputs at `indices`: `[a][b]` is the lag of
