@@ -357,6 +357,25 @@ fn audio_that_ends_before_its_picture_does_not_lead() {
 }
 
 #[test]
+fn audio_shorter_than_its_file_is_logged() {
+    let s = Setup::new();
+    let start = s.root.path().join("start.wav");
+    wav::write(&start, &noise(4)).unwrap();
+    let short = s.clip_of("short.mp4", 10.0, AudioKind::FromWav(start, 0.0));
+    let whole = s.clip_of("whole.mp4", 10.0, AudioKind::Noise);
+
+    let case = s.sync(&[short, whole]);
+    assert_eq!(
+        actions(&case),
+        ["fingerprint", "audio_short", "decode", "sync"]
+    );
+    let detail = &case.log[1].detail;
+    assert!(detail.starts_with("short: 4.0"), "{detail}");
+    assert!(detail.contains("10.0"), "{detail}");
+    assert_eq!(Case::open(&s.case_dir()).unwrap().log, case.log);
+}
+
+#[test]
 fn manual_offset_survives_resync() {
     let s = Setup::new();
     let mut case = s.sync(&[s.clip("a.mp4", 0.0), s.clip("b.mp4", 0.5)]);

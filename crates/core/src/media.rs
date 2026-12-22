@@ -15,6 +15,11 @@ const DEAD_CHANNEL_DB: f64 = 20.0;
 /// Only every n-th stereo frame is used to measure channel levels.
 const RMS_STRIDE: usize = 7;
 
+/// Filter that puts silence where the audio's timestamps leave a gap, whether
+/// before it starts or inside it. Without it, everything after a gap would sit
+/// too early, since a sample's index is taken as its time in the file.
+const KEEP_TIMESTAMPS: &str = "aresample=async=1:first_pts=0";
+
 /// Paths of the external programs.
 #[derive(Debug, Clone)]
 pub struct Tools {
@@ -129,8 +134,9 @@ pub struct Decoded {
     pub channel: ChannelChoice,
 }
 
-/// Decodes a file's audio to mono at [`SR`]. If one stereo channel is silent,
-/// only the live one is kept. A file without audio yields no samples.
+/// Decodes a file's audio to mono at [`SR`], so that sample `n` is heard
+/// `n / SR` seconds into the file. If one stereo channel is silent, only the
+/// live one is kept. A file without audio yields no samples.
 pub fn decode_mono(tools: &Tools, path: &Path) -> Result<Decoded> {
     if !probe(tools, path)?.has_audio {
         return Ok(Decoded {
@@ -141,7 +147,7 @@ pub fn decode_mono(tools: &Tools, path: &Path) -> Result<Decoded> {
     let mut cmd = Command::new(&tools.ffmpeg);
     cmd.args(["-v", "error", "-i"])
         .arg(input_arg(path))
-        .args(["-vn", "-ac", "2", "-ar"])
+        .args(["-vn", "-af", KEEP_TIMESTAMPS, "-ac", "2", "-ar"])
         .arg(SR.to_string())
         .args(["-f", "s16le", "-"]);
     let raw = run("ffmpeg", cmd, path)?;

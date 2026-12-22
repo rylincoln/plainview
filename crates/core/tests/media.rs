@@ -2,9 +2,12 @@ mod common;
 
 use std::path::Path;
 
-use common::{make_media, AudioKind, MediaSpec};
+use common::{
+    make_media, make_media_with_audio_hole, make_media_with_late_audio, quiet_with_burst,
+    AudioKind, MediaSpec,
+};
 use plainview_core::media::{decode_mono, probe, ChannelChoice, Tools};
-use plainview_core::Error;
+use plainview_core::{wav, Error, SR};
 use tempfile::{tempdir, TempDir};
 
 fn tools() -> Tools {
@@ -52,6 +55,41 @@ fn decode_length_matches_duration() {
     let d = decode_mono(&tools(), &path).unwrap();
     assert!((d.samples.len() as f64 / 16000.0 - 3.0).abs() < 0.2);
     assert_eq!(d.channel, ChannelChoice::Mixed);
+}
+
+/// Checks that `path` decodes to its full length, with the first loud sample at
+/// `burst_s` of the picture's time.
+fn assert_burst_at(path: &Path, burst_s: f64) {
+    let duration_s = probe(&tools(), path).unwrap().duration_s;
+    let samples = decode_mono(&tools(), path).unwrap().samples;
+    let decoded_s = samples.len() as f64 / f64::from(SR);
+    assert!(
+        (decoded_s - duration_s).abs() < 0.1,
+        "{decoded_s} s of audio in a {duration_s} s file"
+    );
+    let loud = samples.iter().position(|s| s.unsigned_abs() > 10_000);
+    let at_s = loud.expect("a loud burst") as f64 / f64::from(SR);
+    assert!((at_s - burst_s).abs() < 0.05, "burst at {at_s} s");
+}
+
+#[test]
+fn late_audio_keeps_its_place_in_the_file() {
+    let dir = tempdir().unwrap();
+    let audio = dir.path().join("audio.wav");
+    wav::write(&audio, &quiet_with_burst(8.0, 5.0)).unwrap();
+    let path = dir.path().join("late.mp4");
+    make_media_with_late_audio(&path, 10.0, &audio, 2.0);
+    assert_burst_at(&path, 7.0);
+}
+
+#[test]
+fn a_hole_in_the_audio_keeps_its_length() {
+    let dir = tempdir().unwrap();
+    let audio = dir.path().join("audio.wav");
+    wav::write(&audio, &quiet_with_burst(10.0, 7.0)).unwrap();
+    let path = dir.path().join("hole.mkv");
+    make_media_with_audio_hole(&path, 10.0, &audio, (3.0, 5.0));
+    assert_burst_at(&path, 7.0);
 }
 
 #[test]

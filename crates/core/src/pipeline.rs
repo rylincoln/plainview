@@ -16,10 +16,14 @@ use crate::envelope::{envelope, loudness_strip};
 use crate::fingerprint::sha256_file;
 use crate::media::{decode_mono, probe, ChannelChoice, Probe, Tools};
 use crate::sync::{group_tracks, solve, Placement, SyncInput, SyncQuality, SyncResult};
-use crate::{wav, Error, Result};
+use crate::{wav, Error, Result, SR};
 
 /// Audio with a lower overall RMS than this counts as no audio.
 const SILENT_RMS: f64 = 1.0;
+
+/// Decoded audio that falls short of its file by more than this, in seconds,
+/// is logged.
+const SHORT_AUDIO_S: f64 = 0.5;
 
 /// A step of [`import_and_sync`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -236,6 +240,12 @@ fn decode_sources(
             let decoded = decode_mono(tools, &case.sources[i].path)?;
             // Saved first: once the audio exists it is not decoded again.
             case.sources[i].channel = decoded.channel;
+            let audio_s = decoded.samples.len() as f64 / f64::from(SR);
+            let file_s = case.sources[i].duration_s;
+            if file_s - audio_s > SHORT_AUDIO_S {
+                let detail = format!("{id}: {audio_s:.2} s of audio in a {file_s:.2} s file");
+                case.log.push(log_entry("audio_short", detail));
+            }
             case.save(dir)?;
             wav::write(&path, &decoded.samples)?;
             done.push(id.clone());

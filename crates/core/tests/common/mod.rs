@@ -63,6 +63,63 @@ pub fn make_media(dir: &Path, name: &str, spec: MediaSpec) -> PathBuf {
     path
 }
 
+/// Quiet audio with a loud burst that lasts from `burst_s` to 0.2 s later.
+#[allow(dead_code)]
+pub fn quiet_with_burst(seconds: f64, burst_s: f64) -> Vec<i16> {
+    let mut rng = StdRng::seed_from_u64(5);
+    let at = |s: f64| (s * f64::from(SR)) as usize;
+    let burst = at(burst_s)..at(burst_s + 0.2);
+    (0..at(seconds))
+        .map(|i| {
+            let level = if burst.contains(&i) { 25_000 } else { 100 };
+            rng.random_range(-level..=level)
+        })
+        .collect()
+}
+
+/// Writes a video of `seconds` whose audio is `wav`, starting `delay_s` into
+/// the picture.
+#[allow(dead_code)]
+pub fn make_media_with_late_audio(path: &Path, seconds: f64, wav: &Path, delay_s: f64) {
+    mux(path, seconds, |cmd| {
+        cmd.args(["-itsoffset", &delay_s.to_string(), "-i"])
+            .arg(wav)
+            .args(["-c:a", "aac"]);
+    });
+}
+
+/// Writes a video of `seconds` with `wav` as its audio, except that the audio
+/// between `hole_s.0` and `hole_s.1` is missing: no packets cover that time.
+/// The container must be able to hold PCM, as Matroska does.
+#[allow(dead_code)]
+pub fn make_media_with_audio_hole(path: &Path, seconds: f64, wav: &Path, hole_s: (f64, f64)) {
+    mux(path, seconds, |cmd| {
+        cmd.arg("-i")
+            .arg(wav)
+            .arg("-af")
+            .arg(format!(
+                "aselect='not(between(t,{},{}))'",
+                hole_s.0, hole_s.1
+            ))
+            .args(["-c:a", "pcm_s16le"]);
+    });
+}
+
+/// Writes a test picture of `seconds` with the audio that `add_audio` adds.
+#[allow(dead_code)]
+fn mux(path: &Path, seconds: f64, add_audio: impl FnOnce(&mut Command)) {
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+        .arg(format!("testsrc=size=160x120:rate=10:duration={seconds}"));
+    add_audio(&mut cmd);
+    let status = cmd
+        .args(["-c:v", "mpeg4"])
+        .arg(path)
+        .status()
+        .expect("run ffmpeg");
+    assert!(status.success(), "ffmpeg could not create test media");
+}
+
 /// Loud white noise whose level wanders from one tenth of a second to the next.
 #[allow(dead_code)]
 pub fn noise(seconds: usize) -> Vec<i16> {
