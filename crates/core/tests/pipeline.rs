@@ -513,6 +513,36 @@ fn unusable_paths_are_not_added() {
 }
 
 #[test]
+fn a_source_inside_the_case_folder_is_refused() {
+    let s = Setup::new();
+    let before = s.sync(&[s.clip_of("a.mp4", 2.0, AudioKind::Noise)]);
+    let outside = s.clip_of("b.mp4", 2.0, AudioKind::Noise);
+    let direct = s.clip_of("My case/direct.mp4", 2.0, AudioKind::Noise);
+    let derived = s.audio("foo");
+    fs::copy(&s.event, &derived).unwrap();
+
+    let mut inside = vec![derived, direct];
+    if cfg!(any(windows, target_os = "macos")) {
+        // The same files under another spelling.
+        inside.push(s.root.path().join("MY CASE/derived/AUDIO/foo.wav"));
+        inside.push(s.root.path().join("my case/direct.mp4"));
+    }
+    for path in inside {
+        let bytes = fs::read(&path).unwrap();
+        // Nor is anything added along with it.
+        let (result, steps) = s.run(&[outside.clone(), path.clone()]);
+        assert!(path.is_file(), "{path:?} was deleted");
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(
+            matches!(&result, Err(Error::BadCase(m)) if m.contains("inside the case folder")),
+            "{path:?}: {result:?}"
+        );
+        assert!(steps.is_empty());
+        assert_eq!(Case::open(&s.case_dir()).unwrap(), before);
+    }
+}
+
+#[test]
 fn missing_source_is_reported_and_nothing_deleted() {
     let s = Setup::new();
     let clip = s.clip("a.mp4", 0.0);
