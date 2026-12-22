@@ -416,18 +416,17 @@ cargo run --release -p plainview-cli -- compare --case <case-folder> \
 
 Where these differ from the task text above, these are what the code does.
 
-- **Shared tracks (Tasks 6 and 8).** A source joins a track only if the audio matches over the whole overlap, checked in consecutive 30 s chunks with every chunk above 0.9 and a chunk that is silent on one side only counting as different, and one recording's span covers the other's within 1.0 s at both ends. Spans use the decoded audio length, not the container duration. The covering member leads the track and its WAV is the one kept. `group_tracks` takes a fourth hook, `duration`.
-- **Hand-placed sources.** A source with a manual offset always has its own track and keeps its WAV.
+- **Shared tracks (Tasks 6 and 8).** A source joins a track only if the audio matches over the whole overlap, checked in consecutive 30 s chunks with every chunk above 0.9 and a chunk, or any single second within one, that is silent (RMS below 1.0) on one side only counting as different, and one recording's span covers the other's within 1.0 s at both ends. Spans use the decoded audio length, not the container duration. The covering member leads the track. Tracks are metadata only: every source with audio keeps its own WAV, and a missing one is decoded again. `group_tracks` takes a fourth hook, `duration`.
+- **Hand-placed sources.** A source with a manual offset always has its own track.
 - **Timeline zero.** Taken over placed sources only. A source with no audio and no manual offset stays at 0.0 and is left out, unless another source has a manual offset: then the first source is the anchor and counts as placed.
 - **Quality along a chain.** A placement is rated no better than the placement it was linked through.
-- **Decode (Task 2).** The decode command adds `-af aresample=async=1:first_pts=0` so that sample position is the file's own time when audio starts late or has gaps. A decode more than 0.5 s shorter than the probed duration is logged as `audio_short`.
+- **Decode (Task 2).** The decode command adds `-af aresample=async=1:min_hard_comp=0.01:first_pts=0` so that sample position is the file's own time when audio starts late or has gaps, down to gaps of 0.01 s. A decode more than 0.5 s shorter than the probed duration is logged as `audio_short`.
 - **Drift fit (Task 5).** Window lags are fitted against the window centre.
 - **Case storage (Task 7).** Ids from `case.json` are validated on open, ids are capped at 64 characters, temporary files do not follow symlinks, a save is parsed back before it replaces `case.json`, and stale derived audio is removed when an id is reused.
 - **Sources inside the case folder** are refused.
 
 ### Known limits carried forward
 
-- The whole-overlap match is weighted by loudness, so two recordings that differ only in quiet stretches can still be grouped.
-- Gaps in audio timestamps shorter than about 0.1 s are not filled; later audio can sit up to about 0.09 s early.
+- The whole-overlap match is weighted by loudness, so two recordings can still be grouped when quiet audio in one is replaced by different audio in the other, or when a mute is shorter than about 2 s and so need not fill any of the seconds checked. Both WAVs are kept either way.
 - A source ffmpeg cannot decode fails the run until it is removed.
 - Nothing has been run on Windows or Linux.
