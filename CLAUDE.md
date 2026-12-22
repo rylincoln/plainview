@@ -1,0 +1,65 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+Plainview will be a local desktop app (Tauri 2, Rust core, React front end) for reviewing police recordings of one encounter from several cameras: synced playback, transcripts, flags, exports. Stage 1 of 6 is done: a Rust core library that fingerprints videos, decodes their audio and places every camera on one shared timeline, plus a command-line harness for acceptance checks. Stage 2 (app shell and synced viewer) is in progress. There is no transcription yet.
+
+- Spec for the whole app: `docs/superpowers/specs/2026-12-22-footage-review-desktop-app-design.md`. Read it before adding a stage or making a product decision; its anti-goals and "order of work" bind later stages.
+- Plan for stage 2: `docs/superpowers/plans/2026-12-22-plainview-app-shell-viewer.md`.
+- Plan for the core: `docs/superpowers/plans/2026-12-22-plainview-core-sync.md`. Its final section, "Amendments made during execution", overrides the task text above it and lists known limits. Read it before changing sync, track grouping, decode or case storage.
+
+## Commands
+
+If `cargo` is not on PATH (Homebrew rustup): `export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"`.
+
+Tests need `ffmpeg` and `ffprobe` on PATH; they build their own media with ffmpeg.
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+cargo test -p plainview-core --test sync                      # one test file
+cargo test -p plainview-core --test sync twins_share_a_track  # one test
+
+pnpm install
+pnpm typecheck && pnpm test && pnpm build   # front end; Vitest, one file: pnpm test <path>
+pnpm tauri dev                              # run the app
+pnpm tauri build --no-bundle                # release binary, as CI builds it
+
+cargo run --release -p plainview-cli -- sync --case <case-dir> <video>...
+cargo run --release -p plainview-cli -- compare --case <case-dir> --reference <sync.json> [--tolerance <seconds>]
+```
+
+CI runs all of these except the two `cargo run` lines and `pnpm tauri dev` on Linux, macOS and Windows, so paths and process handling must work on all three.
+
+## Architecture
+
+Cargo workspace of three crates: `plainview-core` (library, no UI dependency), `plainview-cli` (thin binary over the core) and `plainview-app` (`crates/app`, the Tauri 2 shell: commands over the core, no logic of its own). The front end is React + TypeScript + Vite: `package.json` and `vite.config.ts` sit at the repo root so the Tauri CLI finds `crates/app/tauri.conf.json`, and the sources are in `ui/`.
+
+`pipeline::import_and_sync` is the one entry point that brings a case up to date. It runs three stages in order, saving after each unit of work so a second call resumes an interrupted run and does nothing when nothing changed:
+
+1. **Fingerprint** (`fingerprint`): SHA-256 of each source. Re-run when size or mtime differ; changed content drops that source's audio and the case's sync.
+2. **Decode** (`media`, `wav`): shells out to ffmpeg for 16 kHz mono, dropping a dead stereo channel, and writes `derived/audio/<id>.wav` in the case folder via a `.part` file. A missing WAV is decoded again.
+3. **Sync** (`envelope` → `correlate` → `drift` → `sync`): 10 ms log-energy envelopes, FFT cross-correlation of every pair with a confidence `z`, offsets chained along the most confident links, windowed lags fitted to a per-camera clock rate, then sources whose audio is the same recording grouped into tracks (metadata only).
+
+`case` owns the case folder: `case.json` (sources, sync result, manual offsets, processing log; versioned, written atomically) plus `derived/`, which is safe to delete. Sources are referenced by path, never copied.
+
+Shared constants: `SR = 16_000` and `HOP = 160` in `lib.rs`.
+
+Timeline rule, used everywhere: `local = (T - offset_s) * rate`, where `T = 0` is the start of the earliest placed camera.
+
+Tests are integration tests, one file per module in `crates/core/tests/`, with synthetic envelopes, audio and media built by `tests/common/mod.rs`.
+
+## Rules
+
+- **Synthetic data only.** No real footage, audio, transcripts, file names or people's names from any real case in the repo, tests, fixtures, commit messages or docs. The acceptance check against the owner's recordings runs locally through `plainview-cli compare`; its inputs and outputs stay outside the repo.
+- **Sources are read-only.** The core never writes to, renames or moves a source video, and refuses a source inside the case folder.
+- **No network access** in the core.
+- **External programs get an argument list**, never a shell string.
+- **One source's decoded audio in memory at a time.**
+- **The name "Plainview"** appears only in crate names, the binary name, `crates/app/tauri.conf.json` (product name, window title, identifier), `README.md` and the `LICENSE` notice (it may still change before first release). Keep it out of code and messages.
+- Conventional commit messages (`feat:`, `fix:`, `test:`, `docs:`, `chore:`).
+- pnpm only, with the exact `packageManager` pin; any Node HTTP server script is prefixed with `cross-env NODE_OPTIONS=--max-http-header-size=65536`.
