@@ -3,9 +3,20 @@
 // case goes through here, so the rules that follow a change (line the case up
 // again, check new videos for a picture) are kept in one place.
 
-import type { CaseView, ImportEvent, WallClock } from "./api";
+import type {
+  CaseView,
+  ImportEvent,
+  ModelView,
+  Settings,
+  SpeechEvent,
+  SpeechView,
+  TrackProgress,
+  Transcript,
+  WallClock,
+} from "./api";
 import { isVideoName } from "./cameras";
 import { errorText, text } from "./text";
+import { secondsLeft, totals } from "./transcript";
 
 export type Progress = Extract<ImportEvent, { kind: "progress" }>;
 
@@ -29,6 +40,17 @@ export interface Backend {
   relocateVideo(id: string, path: string): Promise<CaseView>;
   makePlaybackCopy(id: string, maxHeight: number | null): Promise<CaseView>;
   dropPlaybackCopy(id: string): Promise<CaseView>;
+  setLanguage(language: string | null): Promise<CaseView>;
+  transcription(): Promise<SpeechView>;
+  transcript(id: string): Promise<Transcript | null>;
+  startTranscription(model: string): Promise<void>;
+  stopTranscription(): Promise<void>;
+  dropTranscript(id: string): Promise<SpeechView>;
+  settings(): Promise<Settings>;
+  models(): Promise<ModelView[]>;
+  onSpeech(handler: (event: SpeechEvent) => void): () => void;
+  /** The time now, in milliseconds. */
+  now(): number;
   /** Both answer with a way to stop listening. */
   onImport(handler: (event: ImportEvent) => void): () => void;
   onCopyProgress(handler: (p: { id: string; done: number }) => void): () => void;
@@ -52,6 +74,16 @@ export interface PictureWork {
 /** What this computer can show of one video. */
 export type Picture = "unchecked" | "checking" | "fine" | "none" | { copying: number };
 
+/** How far the case's transcripts have come. */
+export interface Speech {
+  running: boolean;
+  /** Whether the model is still being loaded. */
+  loading: boolean;
+  tracks: TrackProgress[];
+  /** Seconds of work left, once that can be judged. */
+  leftS: number | null;
+}
+
 export interface CaseState {
   view: CaseView | null;
   progress: Progress | null;
@@ -59,9 +91,21 @@ export interface CaseState {
   stopping: boolean;
   error: string | null;
   work: PictureWork | null;
+  /** Null until it has been asked for. */
+  speech: Speech | null;
+  /** Transcripts by the id of the video whose audio they are of. */
+  transcripts: Record<string, Transcript>;
 }
 
-const EMPTY: CaseState = { view: null, progress: null, stopping: false, error: null, work: null };
+const EMPTY: CaseState = {
+  view: null,
+  progress: null,
+  stopping: false,
+  error: null,
+  work: null,
+  speech: null,
+  transcripts: {},
+};
 
 /** Whether the case is lined up and nothing is being imported. */
 export function isReady(view: CaseView | null): view is CaseView {
@@ -74,6 +118,10 @@ export class CaseStore {
   private listeners = new Set<() => void>();
   /** Counts the cases shown, so that late answers about an earlier one are dropped. */
   private showing = 0;
+  /** Set when the user stops transcription or it fails: it is not started again unasked. */
+  private speechHeld = false;
+  /** When transcription started and how much audio was done by then. */
+  private speechStart: { atMs: number; done: number } | null = null;
 
   constructor(private backend: Backend) {}
 
@@ -82,6 +130,7 @@ export class CaseStore {
     this.backend.currentCase().then((view) => view && !this.state.view && this.adopt(view), this.fail);
     const stops = [
       this.backend.onImport((event) => this.imported(event)),
+      this.backend.onSpeech((event) => void this.spoken(event)),
       this.backend.onCopyProgress((p) => {
         const work = this.state.work;
         if (work && work.id === p.id && work.copying !== null) this.set({ work: { ...work, copying: p.done } });
@@ -98,14 +147,16 @@ export class CaseStore {
   /** Shows a case that has just been opened or created. */
   adopt(view: CaseView): void {
     this.showing++;
-    this.set({ view, progress: null, stopping: false, work: null });
+    this.speechHeld = false;
+    this.set({ view, progress: null, stopping: false, work: null, speech: null, transcripts: {} });
     void this.checkPictures();
+    void this.refreshSpeech();
   }
 
   close(): void {
     this.backend.closeCase().catch(this.fail);
     this.showing++;
-    this.set({ view: null, progress: null, stopping: false, work: null });
+    this.set({ view: null, progress: null, stopping: false, work: null, speech: null, transcripts: {} });
   }
 
   /** Adds the videos among `paths` and brings the case up to date. */
@@ -161,6 +212,45 @@ export class CaseStore {
     void this.checkPictures();
   }
 
+  /** Says which language is spoken, or with null leaves it to be worked out. */
+  setLanguage(language: string | null): Promise<boolean> {
+    return this.edit(() => this.backend.setLanguage(language));
+  }
+
+  /** Transcribes the case with the model `model`, carrying on from what is done. */
+  async transcribe(model: string): Promise<void> {
+    const current = this.sameCase();
+    this.speechHeld = false;
+    try {
+      await this.backend.startTranscription(model);
+      if (!current()) return;
+      const tracks = this.state.speech?.tracks ?? [];
+      this.speechStart = { atMs: this.backend.now(), done: totals(tracks).done };
+      this.set({ speech: { running: true, loading: true, tracks, leftS: null } });
+    } catch (e) {
+      if (current()) this.fail(e);
+    }
+  }
+
+  /** Stops transcription. What is done stays, and it is not started again unasked. */
+  stopSpeech(): void {
+    this.speechHeld = true;
+    this.backend.stopTranscription().catch(this.fail);
+  }
+
+  /** Throws a video's transcript away, to have it made again. */
+  async redoTranscript(id: string): Promise<void> {
+    const current = this.sameCase();
+    try {
+      const speech = await this.backend.dropTranscript(id);
+      if (!current()) return;
+      const { [id]: _gone, ...transcripts } = this.state.transcripts;
+      this.set({ speech: { ...speech, loading: false, leftS: null }, transcripts });
+    } catch (e) {
+      if (current()) this.fail(e);
+    }
+  }
+
   /** What this computer can show of the video `id`. */
   picture(id: string): Picture {
     const { view, work } = this.state;
@@ -204,6 +294,7 @@ export class CaseStore {
       this.set({ view });
       if (view.needs_import) await this.startImport([]);
       else void this.checkPictures();
+      void this.refreshSpeech();
       return true;
     } catch (e) {
       if (current()) this.fail(e);
@@ -230,6 +321,63 @@ export class CaseStore {
     if (event.view && event.view.dir === this.state.view?.dir) this.set({ view: event.view });
     if (event.kind === "failed") this.report(`${text.importing.failed}: ${event.message}`);
     void this.checkPictures();
+    void this.refreshSpeech();
+  }
+
+  /**
+   * Finds out how far the case's transcripts have come, reads the ones not
+   * yet read, and carries transcription on if a model has been chosen.
+   */
+  private async refreshSpeech(): Promise<void> {
+    if (!isReady(this.state.view)) return;
+    const current = this.sameCase();
+    try {
+      const speech = await this.backend.transcription();
+      if (!current()) return;
+      const was = this.state.speech;
+      this.set({ speech: { loading: false, leftS: null, ...was, ...speech } });
+      for (const track of speech.tracks) {
+        if (track.done_s > 0) await this.readTranscript(track.source_id, current);
+      }
+      if (speech.running || this.speechHeld || speech.tracks.every((t) => t.complete)) return;
+      const [settings, models] = await Promise.all([this.backend.settings(), this.backend.models()]);
+      if (!current() || this.state.speech?.running) return;
+      const chosen = models.find((m) => m.id === settings.model && m.present);
+      if (chosen) await this.transcribe(chosen.id);
+    } catch (e) {
+      if (current()) this.fail(e);
+    }
+  }
+
+  private async readTranscript(id: string, current: () => boolean): Promise<void> {
+    const transcript = await this.backend.transcript(id);
+    if (!current() || !transcript) return;
+    this.set({ transcripts: { ...this.state.transcripts, [id]: transcript } });
+  }
+
+  private async spoken(event: SpeechEvent): Promise<void> {
+    const speech = this.state.speech;
+    if (!speech) return;
+    const current = this.sameCase();
+    switch (event.kind) {
+      case "loading":
+        return this.set({ speech: { ...speech, running: true, loading: true } });
+      case "progress": {
+        const done = totals(event.tracks);
+        const now = { atMs: this.backend.now(), done: done.done };
+        const leftS = this.speechStart ? secondsLeft(this.speechStart, now, done.total) : null;
+        this.set({ speech: { running: true, loading: false, tracks: event.tracks, leftS } });
+        return this.readTranscript(event.source_id, current).catch(this.fail);
+      }
+      case "finished":
+        return this.set({ speech: { running: false, loading: false, tracks: event.tracks, leftS: null } });
+      case "stopped":
+        return this.set({ speech: { ...speech, running: false, loading: false, leftS: null } });
+      case "failed":
+        this.speechHeld = true;
+        this.set({ speech: { ...speech, running: false, loading: false, leftS: null } });
+        return this.report(`${text.speech.failed}: ${event.message}`);
+    }
   }
 
   /**

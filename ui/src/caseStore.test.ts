@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CaseView, ImportEvent, SourceFile } from "./api";
+import type { CaseView, ImportEvent, ModelView, SourceFile, SpeechEvent, SpeechView, Transcript } from "./api";
 import { type Backend, CaseStore, type Probe } from "./caseStore";
 
 function source(id: string): SourceFile {
@@ -62,6 +62,12 @@ class Fake implements Backend {
   next: CaseView = caseOf([]);
   copies = new Map<string, Promise<CaseView>>();
   inView = deferred<void>();
+  speech: SpeechView = { running: false, tracks: [] };
+  made = new Map<string, Transcript>();
+  chosen: string | null = null;
+  offered: ModelView[] = [];
+  clock = 0;
+  private speechHandler: (event: SpeechEvent) => void = () => {};
   private importHandler: (event: ImportEvent) => void = () => {};
   private copyHandler: (p: { id: string; done: number }) => void = () => {};
 
@@ -99,6 +105,25 @@ class Fake implements Backend {
   remember = (sha: string, ok: boolean) => void this.verdicts.set(sha, ok);
   whenInView = () => this.inView.promise;
   note = (line: string) => void this.notes.push(line);
+  setLanguage = (language: string | null) => this.answer(`language ${language}`);
+  transcription = async () => this.speech;
+  transcript = async (id: string) => this.made.get(id) ?? null;
+  startTranscription = async (model: string) => void this.calls.push(`transcribe ${model}`);
+  stopTranscription = async () => void this.calls.push("stop speech");
+  dropTranscript = async (id: string) => {
+    this.calls.push(`drop transcript ${id}`);
+    return this.speech;
+  };
+  settings = async () => ({ ffmpeg_dir: null, model: this.chosen });
+  models = async () => this.offered;
+  onSpeech = (handler: (event: SpeechEvent) => void) => {
+    this.speechHandler = handler;
+    return () => {};
+  };
+  now = () => this.clock;
+  say(event: SpeechEvent) {
+    this.speechHandler(event);
+  }
 
   emit(event: ImportEvent) {
     this.importHandler(event);
@@ -322,5 +347,148 @@ describe("what this computer can show", () => {
     expect(fake.calls).toEqual(["copy a 360", "copy b 360"]);
     expect(store.state.error).toMatch(/b\.mp4.*Stopped\./);
     expect(store.state.work).toBeNull();
+  });
+});
+
+describe("transcripts", () => {
+  const track = (done_s: number, id = "a") => ({ source_id: id, done_s, total_s: 600, complete: done_s >= 600 });
+  const transcriptOf = (id: string, lines: number): Transcript => ({
+    source_id: id,
+    model: "m",
+    language: "en",
+    done_samples: 0,
+    complete: false,
+    segments: Array.from({ length: lines }, (_, i) => ({
+      start_s: i,
+      end_s: i + 1,
+      text: `line ${i}`,
+      confidence: 0.9,
+      words: [],
+    })),
+  });
+  const fast: ModelView = { id: "fast", size_bytes: 1, present: true, recommended: true };
+
+  function ready(change: (fake: Fake) => void) {
+    const { fake, store } = setup();
+    checked(fake, ["a"]);
+    change(fake);
+    store.adopt(caseOf(["a"]));
+    return { fake, store };
+  }
+
+  it("are read when a case is opened, and nothing starts without a chosen model", async () => {
+    const { fake, store } = ready((fake) => {
+      fake.speech = { running: false, tracks: [track(300)] };
+      fake.made.set("a", transcriptOf("a", 2));
+      fake.offered = [fast];
+    });
+    await settle();
+    expect(store.state.speech).toMatchObject({ running: false, tracks: [track(300)] });
+    expect(store.state.transcripts.a.segments).toHaveLength(2);
+    expect(fake.calls).toEqual([]);
+  });
+
+  it("are carried on with the chosen model once the case is lined up", async () => {
+    const { fake, store } = ready((fake) => {
+      fake.speech = { running: false, tracks: [track(300)] };
+      fake.offered = [fast];
+      fake.chosen = "fast";
+    });
+    await settle();
+    expect(fake.calls).toEqual(["transcribe fast"]);
+    expect(store.state.speech).toMatchObject({ running: true, loading: true });
+  });
+
+  it("are not started for a model that is not on this computer, or when all is done", async () => {
+    const absent = ready((fake) => {
+      fake.speech = { running: false, tracks: [track(0)] };
+      fake.offered = [{ ...fast, present: false }];
+      fake.chosen = "fast";
+    });
+    await settle();
+    expect(absent.fake.calls).toEqual([]);
+
+    const done = ready((fake) => {
+      fake.speech = { running: false, tracks: [track(600)] };
+      fake.offered = [fast];
+      fake.chosen = "fast";
+    });
+    await settle();
+    expect(done.fake.calls).toEqual([]);
+  });
+
+  it("grow as pieces are finished, with a guess at the time left", async () => {
+    const { fake, store } = ready((fake) => {
+      fake.speech = { running: false, tracks: [track(0)] };
+    });
+    await settle();
+    fake.clock = 1000;
+    await store.transcribe("fast");
+    fake.say({ kind: "loading" });
+    expect(store.state.speech?.leftS).toBeNull();
+
+    // Five minutes of audio in ten seconds leaves ten seconds for the rest.
+    fake.clock = 11000;
+    fake.made.set("a", transcriptOf("a", 3));
+    fake.say({ kind: "progress", source_id: "a", tracks: [track(300)] });
+    await settle();
+    expect(store.state.speech).toMatchObject({ running: true, loading: false });
+    expect(store.state.speech?.leftS).toBeCloseTo(10, 6);
+    expect(store.state.transcripts.a.segments).toHaveLength(3);
+
+    fake.say({ kind: "finished", tracks: [track(600)] });
+    expect(store.state.speech).toMatchObject({ running: false, leftS: null });
+  });
+
+  it("stay stopped once stopped, until asked for again", async () => {
+    const { fake, store } = ready((fake) => {
+      fake.speech = { running: false, tracks: [track(0)] };
+      fake.offered = [fast];
+      fake.chosen = "fast";
+    });
+    await settle();
+    store.stopSpeech();
+    fake.say({ kind: "stopped" });
+    expect(store.state.speech?.running).toBe(false);
+
+    // A change to the case does not start it again.
+    fake.calls = [];
+    fake.next = caseOf(["a"]);
+    await store.setLanguage("es");
+    await settle();
+    expect(fake.calls).toEqual(["language es"]);
+
+    await store.transcribe("fast");
+    expect(fake.calls).toContain("transcribe fast");
+  });
+
+  it("say why they failed and are not tried again unasked", async () => {
+    const { fake, store } = ready((fake) => {
+      fake.speech = { running: false, tracks: [track(0)] };
+      fake.offered = [fast];
+      fake.chosen = "fast";
+    });
+    await settle();
+    fake.say({ kind: "failed", message: "bad model file" });
+    expect(store.state.error).toMatch(/bad model file/);
+    expect(store.state.speech?.running).toBe(false);
+
+    fake.calls = [];
+    fake.emit({ kind: "finished", view: caseOf(["a"]) });
+    await settle();
+    expect(fake.calls).toEqual([]);
+  });
+
+  it("can be thrown away to be made again", async () => {
+    const { fake, store } = ready((fake) => {
+      fake.speech = { running: false, tracks: [track(600)] };
+      fake.made.set("a", transcriptOf("a", 2));
+    });
+    await settle();
+    fake.speech = { running: false, tracks: [track(0)] };
+    await store.redoTranscript("a");
+    expect(fake.calls).toEqual(["drop transcript a"]);
+    expect(store.state.transcripts).toEqual({});
+    expect(store.state.speech?.tracks[0].done_s).toBe(0);
   });
 });

@@ -56,6 +56,8 @@ export interface Case {
   sync: SyncResult | null;
   manual_offsets: Record<string, number>;
   wall_clock?: WallClock;
+  /** The language spoken, when the reviewer has said which. */
+  language?: string;
 }
 
 export interface FileView {
@@ -81,6 +83,63 @@ export interface Recent {
 
 export interface Settings {
   ffmpeg_dir: string | null;
+  /** The speech model to transcribe with. */
+  model: string | null;
+}
+
+/** One word and when it was said, in seconds into its video's own file. */
+export interface Word {
+  text: string;
+  start_s: number;
+  end_s: number;
+  /** How sure the model was, from 0 to 1. */
+  p: number;
+}
+
+export interface Segment {
+  start_s: number;
+  end_s: number;
+  text: string;
+  confidence: number;
+  words: Word[];
+}
+
+/** What the model heard on one video's audio, as far as it has come. */
+export interface Transcript {
+  source_id: string;
+  model: string;
+  language: string;
+  done_samples: number;
+  complete: boolean;
+  segments: Segment[];
+}
+
+/** How far one audio track's transcript has come. */
+export interface TrackProgress {
+  /** The video whose audio is transcribed for the track. */
+  source_id: string;
+  done_s: number;
+  total_s: number;
+  complete: boolean;
+}
+
+export interface SpeechView {
+  running: boolean;
+  tracks: TrackProgress[];
+}
+
+export type SpeechEvent =
+  | { kind: "loading" }
+  | { kind: "progress"; source_id: string; tracks: TrackProgress[] }
+  | { kind: "finished"; tracks: TrackProgress[] }
+  | { kind: "stopped" }
+  | { kind: "failed"; message: string };
+
+export interface ModelView {
+  id: string;
+  size_bytes: number;
+  present: boolean;
+  recommended: boolean;
 }
 
 export type Stage = "fingerprint" | "decode" | "sync";
@@ -109,6 +168,16 @@ export const api = {
   makePlaybackCopy: (id: string, maxHeight: number | null) =>
     invoke<CaseView>("make_playback_copy", { id, maxHeight }),
   dropPlaybackCopy: (id: string) => invoke<CaseView>("drop_playback_copy", { id }),
+  setLanguage: (language: string | null) => invoke<CaseView>("set_language", { language }),
+  startTranscription: (model: string) => invoke<void>("start_transcription", { model }),
+  stopTranscription: () => invoke<void>("stop_transcription"),
+  transcription: () => invoke<SpeechView>("transcription"),
+  transcript: (id: string) => invoke<Transcript | null>("transcript", { id }),
+  dropTranscript: (id: string) => invoke<SpeechView>("drop_transcript", { id }),
+  models: () => invoke<ModelView[]>("models"),
+  downloadModel: (id: string) => invoke<ModelView[]>("download_model", { id }),
+  cancelDownload: () => invoke<void>("cancel_download"),
+  setModel: (id: string | null) => invoke<Settings>("set_model", { id }),
   /** Writes a line to the terminal the app was started from, if any. */
   note: (line: string) => void invoke("note", { line }).catch(() => {}),
   selfTestOnly: () => invoke<boolean>("self_test_only"),
@@ -129,4 +198,12 @@ export { errorText } from "./text";
 
 export function onCopyProgress(handler: (p: { id: string; done: number }) => void): Promise<UnlistenFn> {
   return listen<{ id: string; done: number }>("copy", (e) => handler(e.payload));
+}
+
+export function onSpeech(handler: (event: SpeechEvent) => void): Promise<UnlistenFn> {
+  return listen<SpeechEvent>("speech", (e) => handler(e.payload));
+}
+
+export function onDownload(handler: (p: { id: string; bytes: number }) => void): Promise<UnlistenFn> {
+  return listen<{ id: string; bytes: number }>("download", (e) => handler(e.payload));
 }

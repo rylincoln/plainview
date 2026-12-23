@@ -1,7 +1,7 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { api, fileUrl, onCopyProgress, onImport } from "./api";
+import { api, fileUrl, onCopyProgress, onImport, onSpeech } from "./api";
 import { videoExtensions } from "./cameras";
 import { CaseList } from "./CaseList";
 import { type Backend, CaseStore, isReady } from "./caseStore";
@@ -18,6 +18,8 @@ const backend: Backend = {
   ...api,
   onImport: (handler) => stopper(onImport(handler)),
   onCopyProgress: (handler) => stopper(onCopyProgress(handler)),
+  onSpeech: (handler) => stopper(onSpeech(handler)),
+  now: () => Date.now(),
   probe: (path) => showsPicture(fileUrl(path)),
   verdict: knownPicture,
   remember: rememberPicture,
@@ -27,7 +29,7 @@ const backend: Backend = {
 const store = new CaseStore(backend);
 
 export function App() {
-  const { view, progress, stopping, error, work } = useSyncExternalStore(store.subscribe, () => store.state);
+  const { view, progress, stopping, error, work, speech } = useSyncExternalStore(store.subscribe, () => store.state);
   const [dropOver, setDropOver] = useState(false);
   const [adding, setAdding] = useState(false);
   /** "only" when the app was started just to run the self-test. */
@@ -111,6 +113,7 @@ export function App() {
         <Viewer
           view={view}
           store={store}
+          speech={speech}
           onBack={() => store.close()}
           onAddVideos={() => setAdding(true)}
           onRemove={remove}

@@ -5,7 +5,9 @@ import { camerasOf, firstToHear, TRACK_COLORS, videoExtensions } from "./cameras
 import { troubleWatch } from "./measure";
 import { Player } from "./player";
 import { errorText, text } from "./text";
-import type { CaseStore } from "./caseStore";
+import { TranscriptPanel } from "./TranscriptPanel";
+import type { CaseStore, Speech } from "./caseStore";
+import { ModelsDialog } from "./ModelsDialog";
 import {
   type Camera,
   clockAt,
@@ -24,6 +26,7 @@ interface Props {
   view: CaseView;
   /** The open case; every change to it is asked of this. */
   store: CaseStore;
+  speech: Speech | null;
   onBack: () => void;
   onAddVideos: () => void;
   onRemove: (id: string) => void;
@@ -32,7 +35,7 @@ interface Props {
 /** Lines of picture in a smaller playback copy. */
 const SMALL_HEIGHT = 360;
 
-export function Viewer({ view, store, onBack, onAddVideos, onRemove }: Props) {
+export function Viewer({ view, store, speech, onBack, onAddVideos, onRemove }: Props) {
   const cams = useMemo(() => camerasOf(view), [view]);
   const camsKey = JSON.stringify(cams);
   const lastT = useRef(0);
@@ -60,6 +63,7 @@ export function Viewer({ view, store, onBack, onAddVideos, onRemove }: Props) {
   const [speed, setSpeed] = useState(1);
   const [big, setBig] = useState<string | null>(null);
   const [placing, setPlacing] = useState<string | null>(null);
+  const [choosingModel, setChoosingModel] = useState(false);
   const [stills, setStills] = useState<string[]>([]);
   const [struggling, setStruggling] = useState(false);
   const [toldOnce, setToldOnce] = useState(false);
@@ -171,6 +175,15 @@ export function Viewer({ view, store, onBack, onAddVideos, onRemove }: Props) {
           <Strip view={view} player={player} />
         </div>
         <div className="right">
+          <TranscriptPanel
+            view={view}
+            cams={cams}
+            player={player}
+            store={store}
+            speech={speech}
+            onModels={() => setChoosingModel(true)}
+          />
+          <div className="cards">
           <div className="row">
             <h2 className="grow">{text.viewer.cameras}</h2>
             <button onClick={onAddVideos}>{text.importing.addMore}</button>
@@ -228,8 +241,12 @@ export function Viewer({ view, store, onBack, onAddVideos, onRemove }: Props) {
             ))
           )}
           {!placing && <ClockPanel view={view} cams={cams} player={player} store={store} />}
+          </div>
         </div>
       </div>
+      {choosingModel && (
+        <ModelsDialog store={store} language={view.case.language ?? null} onClose={() => setChoosingModel(false)} />
+      )}
     </>
   );
 }
