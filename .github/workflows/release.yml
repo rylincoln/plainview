@@ -43,7 +43,7 @@ jobs:
             bundles: dmg
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Check the version
         run: node scripts/check-version.mjs ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
       - name: Install web view libraries (Linux)
@@ -52,8 +52,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev libssl-dev build-essential cmake libclang-dev pkg-config xvfb rpm
       - uses: Swatinem/rust-cache@v2
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
@@ -66,7 +66,7 @@ jobs:
       - name: Keep the built ffmpeg (macOS)
         if: runner.os == 'macOS'
         id: ffmpeg
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: crates/app/ffmpeg
           key: ffmpeg-${{ matrix.os }}-${{ hashFiles('scripts/build-ffmpeg-macos.sh') }}
@@ -152,7 +152,7 @@ jobs:
 
       - name: Sizes
         run: ls -l target/release/bundle/*/ | grep -Ei '\.(deb|rpm|appimage|dmg|exe)$' || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: installers-${{ matrix.os }}
           if-no-files-found: error
@@ -170,8 +170,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: downloaded
       - name: Draft the release
