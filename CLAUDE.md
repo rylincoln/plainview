@@ -34,7 +34,7 @@ cargo run --release -p plainview-cli -- sync --case <case-dir> <video>...
 cargo run --release -p plainview-cli -- compare --case <case-dir> --reference <sync.json> [--tolerance <seconds>]
 ```
 
-CI runs all of these except the two `cargo run` lines and `pnpm tauri dev` on Linux, macOS and Windows, so paths and process handling must work on all three.
+CI runs all of these except the two `cargo run` lines and `pnpm tauri dev` on Linux and Windows. macOS is not in CI: run them locally on macOS before merging. Paths and process handling must work on all three.
 
 ## Architecture
 
