@@ -155,8 +155,8 @@ fn the_loudest_stretches_are_found_without_overlap() {
 
 #[test]
 fn the_language_is_judged_from_the_loud_parts_not_a_silent_start() {
-    // Two minutes of silence, then three of sound.
-    let mut samples = vec![0_i16; 120 * SR as usize];
+    // Two minutes of a faint hiss, then three of sound.
+    let mut samples: Vec<i16> = noise(120).iter().map(|s| s / 1000).collect();
     samples.extend(noise(180));
     let setup = Setup::new(&samples);
     let dir = setup.dir();

@@ -70,3 +70,4 @@ These override the text above.
 - Windows and Linux: built and tested in CI with fake transcribers only. No model has been run there, and speed on a CPU alone is unmeasured.
 - No transcript has been checked against what was actually said, only against another machine transcript.
 - A run of repeats that crosses from one five-minute piece into the next is not caught.
+- ffmpeg 9.1 on the Windows CI runner hung while a test built a video from audio that began with two minutes of exact silence (encoding, in the test helper; the test now uses a faint hiss). The app encodes only for playback copies, and whether one of those can hang the same way on a real recording with a long muted stretch has not been tried.
