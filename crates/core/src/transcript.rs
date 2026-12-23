@@ -195,7 +195,7 @@ fn folder(dir: &Path) -> PathBuf {
 /// The source to transcribe for each track that has audio: the one of the
 /// track's sources whose transcript the reviewer has worked on, else one
 /// that has a transcript at all, else the track's lead.
-fn tracked(case: &Case, dir: &Path) -> Result<Vec<(String, Option<Transcript>)>> {
+pub(crate) fn tracked(case: &Case, dir: &Path) -> Result<Vec<(String, Option<Transcript>)>> {
     let Some(sync) = &case.sync else {
         return Ok(Vec::new());
     };

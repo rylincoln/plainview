@@ -19,6 +19,9 @@ pub enum Error {
     #[error("invalid case: {0}")]
     BadCase(String),
 
+    #[error("cannot export: {0}")]
+    Export(String),
+
     #[error("no source files")]
     NoSources,
 
