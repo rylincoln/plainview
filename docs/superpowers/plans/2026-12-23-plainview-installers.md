@@ -59,7 +59,7 @@ These override the text above.
 ### Checked
 
 - macOS, by hand at a terminal: the ffmpeg built by the script passes the whole Rust test suite; the app bundle made with the release settings is validly signed ad hoc and finds the ffmpeg inside it.
-- GitHub Actions, run 51321075712: on Linux, Windows and an Intel Mac the test suite passed with the bundled ffmpeg, the installers were built, and each installed or unpacked app found and ran its own ffmpeg. The `.rpm` was only checked for holding the two programs.
+- GitHub Actions, run 51321075712: on Linux, Windows, an Intel Mac and an Apple Silicon Mac the test suite passed with the bundled ffmpeg, the installers were built, and each installed or unpacked app found and ran its own ffmpeg. The `.rpm` was only checked for holding the two programs.
 - Sizes: Windows setup 53 MB; `.deb` and `.rpm` 128 MB each; AppImage 195 MB; Intel Mac disk image 28 MB; Apple Silicon disk image 24 MB.
 
 ### Not yet checked
