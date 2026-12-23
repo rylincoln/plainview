@@ -534,3 +534,63 @@ fn remove_playback_deletes_only_that_source_files() {
     let (empty, mut c) = new_case();
     c.remove_playback(empty.path(), "a").unwrap();
 }
+
+#[test]
+fn speakers_are_named_and_their_ids_never_given_out_twice() {
+    let (dir, mut case) = new_case();
+    assert_eq!(case.add_speaker("  Officer   One ").unwrap(), "s1");
+    assert_eq!(case.add_speaker("Driver").unwrap(), "s2");
+    assert_eq!(case.speakers[0].name, "Officer One");
+
+    assert!(case.remove_speaker("s2"));
+    assert!(!case.remove_speaker("s2"));
+    assert_eq!(case.add_speaker("Passenger").unwrap(), "s3");
+
+    case.rename_speaker("s1", "Officer A").unwrap();
+    // Its own name in other capitals is no clash.
+    case.rename_speaker("s1", "officer a").unwrap();
+    assert!(matches!(
+        case.rename_speaker("s9", "Nobody"),
+        Err(Error::BadCase(_))
+    ));
+
+    case.save(dir.path()).unwrap();
+    assert_eq!(Case::open(dir.path()).unwrap(), case);
+}
+
+#[test]
+fn a_speaker_needs_a_name_of_their_own() {
+    let (_dir, mut case) = new_case();
+    case.add_speaker("Driver").unwrap();
+    for name in ["", "   ", "driver", " DRIVER "] {
+        assert!(matches!(case.add_speaker(name), Err(Error::BadCase(_))));
+    }
+    case.add_speaker("Passenger").unwrap();
+    assert!(matches!(
+        case.rename_speaker("s2", "Driver"),
+        Err(Error::BadCase(_))
+    ));
+    assert_eq!(case.speakers.len(), 2);
+}
+
+#[test]
+fn a_case_without_speakers_opens_and_one_with_bad_ids_does_not() {
+    let (dir, case) = new_case();
+    let path = dir.path().join("case.json");
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("speakers"));
+    assert!(case.speakers.is_empty());
+
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for speakers in [
+        // An id that was never given out.
+        serde_json::json!([{"id": "s2", "name": "A"}]),
+        serde_json::json!([{"id": "../x", "name": "A"}]),
+        serde_json::json!([{"id": "s1", "name": "A"}, {"id": "s1", "name": "B"}]),
+    ] {
+        json["speakers"] = speakers;
+        json["speakers_made"] = serde_json::json!(1);
+        fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        assert!(matches!(Case::open(dir.path()), Err(Error::BadCase(_))));
+    }
+}

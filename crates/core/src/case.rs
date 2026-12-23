@@ -69,6 +69,14 @@ pub struct WallClock {
     pub at: String,
 }
 
+/// Someone heard in the recordings, as the reviewer names them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Speaker {
+    /// `s1`, `s2` and so on; what transcript lines refer to.
+    pub id: String,
+    pub name: String,
+}
+
 /// The contents of `case.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Case {
@@ -91,7 +99,18 @@ pub struct Case {
     /// has said which; otherwise it is worked out from the audio.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// The people the reviewer has named, for labelling transcript lines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speakers: Vec<Speaker>,
+    /// How many speakers have ever been added. A removed speaker's id is
+    /// never given out again: lines may still carry it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub speakers_made: u32,
     pub log: Vec<LogEntry>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl Case {
@@ -115,6 +134,8 @@ impl Case {
             playback_copies: BTreeMap::new(),
             wall_clock: None,
             language: None,
+            speakers: Vec::new(),
+            speakers_made: 0,
             log: Vec::new(),
         };
         case.save(dir)?;
@@ -160,6 +181,16 @@ impl Case {
         if let Some(clock) = &case.wall_clock {
             if !is_clock_time(&clock.at) {
                 return Err(bad(format!("invalid clock time {:?}", clock.at)));
+            }
+        }
+        for (i, speaker) in case.speakers.iter().enumerate() {
+            let number = speaker
+                .id
+                .strip_prefix('s')
+                .and_then(|n| n.parse::<u32>().ok());
+            let known = number.is_some_and(|n| n >= 1 && n <= case.speakers_made);
+            if !known || case.speakers[..i].iter().any(|s| s.id == speaker.id) {
+                return Err(bad(format!("invalid speaker id {:?}", speaker.id)));
             }
         }
         Ok(case)
@@ -301,6 +332,55 @@ impl Case {
     }
 
     /// Where the derived audio of a source is kept.
+    /// Adds a speaker called `name` and answers their id. An empty name, or
+    /// one already in use (whatever its capitals), is [`Error::BadCase`].
+    pub fn add_speaker(&mut self, name: &str) -> Result<String> {
+        let name = self.free_name(name, None)?;
+        self.speakers_made += 1;
+        let id = format!("s{}", self.speakers_made);
+        self.speakers.push(Speaker {
+            id: id.clone(),
+            name,
+        });
+        Ok(id)
+    }
+
+    /// Gives a speaker another name, under the rules of [`Case::add_speaker`].
+    pub fn rename_speaker(&mut self, id: &str, name: &str) -> Result<()> {
+        let name = self.free_name(name, Some(id))?;
+        match self.speakers.iter_mut().find(|s| s.id == id) {
+            Some(speaker) => speaker.name = name,
+            None => return Err(Error::BadCase(format!("no speaker with id {id}"))),
+        }
+        Ok(())
+    }
+
+    /// Forgets a speaker; false if there is none with this id. Lines that
+    /// carried the label are shown without one.
+    pub fn remove_speaker(&mut self, id: &str) -> bool {
+        let before = self.speakers.len();
+        self.speakers.retain(|s| s.id != id);
+        self.speakers.len() < before
+    }
+
+    /// `name` tidied, if no speaker other than `but` has it.
+    fn free_name(&self, name: &str, but: Option<&str>) -> Result<String> {
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        if name.is_empty() {
+            return Err(Error::BadCase("a speaker needs a name".to_string()));
+        }
+        let taken = self
+            .speakers
+            .iter()
+            .any(|s| Some(s.id.as_str()) != but && s.name.to_lowercase() == name.to_lowercase());
+        if taken {
+            return Err(Error::BadCase(format!(
+                "there is already a speaker called {name}"
+            )));
+        }
+        Ok(name)
+    }
+
     /// Says which language is spoken, or with `None` leaves it to be worked
     /// out. One that is not a two or three letter code is [`Error::BadCase`].
     pub fn set_language(&mut self, language: Option<&str>) -> Result<()> {
