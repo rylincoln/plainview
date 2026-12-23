@@ -37,10 +37,12 @@ jobs:
             bundles: deb,rpm,appimage
           - os: windows-latest
             bundles: nsis
+          # The app itself is asked for too, or it is cleared away once the
+          # disk image is made and cannot be checked.
           - os: macos-latest
-            bundles: dmg
+            bundles: app,dmg
           - os: macos-26-intel
-            bundles: dmg
+            bundles: app,dmg
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7

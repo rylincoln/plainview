@@ -30,7 +30,9 @@ const VIDEOTOOLBOX: Encoder = Encoder {
     audio: "aac",
     format: "mp4",
     by_bit_rate: true,
-    extra: &[],
+    // A Mac with no hardware encoder to offer, such as a virtual one, then
+    // uses the system's software encoder; the others still use hardware.
+    extra: &["-allow_sw", "1"],
 };
 const MEDIA_FOUNDATION: Encoder = Encoder {
     name: "h264_mf",
