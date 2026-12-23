@@ -1,0 +1,13 @@
+{
+  "bundle": {
+    "active": true,
+    "category": "Utility",
+    "shortDescription": "Review video of one event from several cameras",
+    "longDescription": "Puts recordings of one event from several cameras on one timeline, plays them in step, transcribes what is said and exports transcripts and flagged moments. Runs entirely on this computer.",
+    "license": "Apache-2.0",
+    "licenseFile": "../../LICENSE",
+    "resources": { "ffmpeg/": "ffmpeg/", "../../THIRD-PARTY.md": "THIRD-PARTY.md" },
+    "macOS": { "minimumSystemVersion": "11.0", "signingIdentity": "-" },
+    "windows": { "nsis": { "installMode": "currentUser" } }
+  }
+}

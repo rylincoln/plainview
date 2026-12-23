@@ -9,3 +9,4 @@ target/
 *.mp3
 node_modules/
 ui/dist/
+/crates/app/ffmpeg/

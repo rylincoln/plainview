@@ -31,15 +31,36 @@ const DOWNLOAD_EVENT: &str = "download";
 /// Given on the command line, it runs the playback self-test, prints the
 /// report and quits.
 const SELF_TEST_FLAG: &str = "--self-test";
+/// Given on the command line with a file to write, it says in that file
+/// which ffmpeg and ffprobe the app would use and quits. A release build
+/// checks its installers with it; a file, because a Windows app has no
+/// terminal to print to.
+const TOOLS_FLAG: &str = "--tools-report";
 
 pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let dir = app.path().app_data_dir()?;
     let mut session = Session::new(Store::new(dir));
     // An installed app brings its own ffmpeg; one run from source does not.
-    if let Ok(bundled) = app.path().resource_dir().map(|dir| dir.join("ffmpeg")) {
+    if let Ok(resources) = app.path().resource_dir() {
+        let bundled = resources.join("ffmpeg").join("bin");
         if bundled.is_dir() {
             session = session.with_bundled_tools(bundled);
         }
+    }
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|a| a == TOOLS_FLAG) {
+        let report = match session.tools() {
+            Ok(tools) => format!("{}\n{}\n", tools.ffmpeg.display(), tools.ffprobe.display()),
+            Err(e) => format!("error: {e}\n"),
+        };
+        let written = args.next().map(|file| std::fs::write(file, &report));
+        std::process::exit(
+            if matches!(written, Some(Ok(()))) && !report.starts_with("error") {
+                0
+            } else {
+                1
+            },
+        );
     }
     // A case folder given on the command line is opened straight away. If it
     // cannot be, the app starts on its list of cases as usual.

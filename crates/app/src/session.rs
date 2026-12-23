@@ -814,7 +814,8 @@ impl Session {
         update::check_at(api, current, agent, releases)
     }
 
-    fn tools(&self) -> Res<Tools> {
+    /// The ffmpeg and ffprobe that would be used now.
+    pub fn tools(&self) -> Res<Tools> {
         let dirs: Vec<PathBuf> = [self.store.settings().ffmpeg_dir, self.bundled_tools.clone()]
             .into_iter()
             .flatten()

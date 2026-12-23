@@ -1,0 +1,164 @@
+name: release
+
+# A version tag builds the installers and gathers them in a draft release,
+# which a person then publishes. A push that changes the release machinery
+# itself builds them too, without a release, so a mistake shows before a tag.
+on:
+  push:
+    tags: ["v*"]
+    branches: ["**"]
+    paths:
+      - .github/workflows/release.yml
+      - .github/release-notes.md
+      - scripts/**
+      - crates/app/tauri.conf.json
+      - crates/app/tauri.release.conf.json
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Ubuntu on offer, so that the result runs on older systems too.
+          - os: ubuntu-22.04
+            bundles: deb,appimage
+          - os: windows-latest
+            bundles: nsis
+          - os: macos-latest
+            bundles: dmg
+          - os: macos-26-intel
+            bundles: dmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the version
+        run: node scripts/check-version.mjs ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+      - name: Install web view libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev libssl-dev build-essential cmake libclang-dev pkg-config xvfb
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Install front-end dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Fetch ffmpeg (Windows, Linux)
+        if: runner.os != 'macOS'
+        run: node scripts/fetch-ffmpeg.mjs
+      - name: Keep the built ffmpeg (macOS)
+        if: runner.os == 'macOS'
+        id: ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: crates/app/ffmpeg
+          key: ffmpeg-${{ matrix.os }}-${{ hashFiles('scripts/build-ffmpeg-macos.sh') }}
+      - name: Build ffmpeg (macOS)
+        if: runner.os == 'macOS' && steps.ffmpeg.outputs.cache-hit != 'true'
+        run: |
+          if [ "$(uname -m)" = x86_64 ]; then brew install nasm; fi
+          sh scripts/build-ffmpeg-macos.sh > "$RUNNER_TEMP/ffmpeg-build.log" 2>&1 || { tail -50 "$RUNNER_TEMP/ffmpeg-build.log"; exit 1; }
+      # The tests then run with the very ffmpeg that goes into the installer.
+      - name: Put that ffmpeg first on PATH
+        run: echo "${{ github.workspace }}/crates/app/ffmpeg/bin" >> "$GITHUB_PATH"
+      - name: Which ffmpeg
+        run: |
+          command -v ffmpeg ffprobe
+          ffmpeg -hide_banner -version | head -n 1
+          ls -l crates/app/ffmpeg crates/app/ffmpeg/*
+
+      - name: Front-end tests
+        run: pnpm typecheck && pnpm test
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Build the installers
+        run: pnpm tauri build --config crates/app/tauri.release.conf.json --bundles ${{ matrix.bundles }}
+
+      - name: Check the installed app (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cd target/release/bundle
+          sudo apt-get install -y ./deb/*.deb
+          package=$(dpkg-deb -f deb/*.deb Package)
+          program=$(dpkg -L "$package" | grep -m 1 '^/usr/bin/.')
+          xvfb-run -a "$program" --tools-report "$RUNNER_TEMP/deb.txt" || true
+          node "$GITHUB_WORKSPACE/scripts/check-tools-report.mjs" "$RUNNER_TEMP/deb.txt"
+          chmod +x appimage/*.AppImage
+          (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE"/target/release/bundle/appimage/*.AppImage --appimage-extract > /dev/null)
+          xvfb-run -a "$RUNNER_TEMP/squashfs-root/AppRun" --tools-report "$RUNNER_TEMP/appimage.txt" || true
+          node "$GITHUB_WORKSPACE/scripts/check-tools-report.mjs" "$RUNNER_TEMP/appimage.txt"
+      - name: Check the installed app (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          app=$(ls -d target/release/bundle/macos/*.app)
+          codesign --verify --deep --strict --verbose=2 "$app"
+          hdiutil verify target/release/bundle/dmg/*.dmg
+          "$app"/Contents/MacOS/* --tools-report "$RUNNER_TEMP/app.txt" || true
+          node scripts/check-tools-report.mjs "$RUNNER_TEMP/app.txt"
+      - name: Check the installed app (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem target/release/bundle/nsis/*.exe | Select-Object -First 1
+          Start-Process -Wait -FilePath $installer.FullName -ArgumentList '/S'
+          $ffmpeg = Get-ChildItem $env:LOCALAPPDATA -Recurse -Depth 4 -Filter ffmpeg.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.Directory.Name -eq 'bin' -and $_.Directory.Parent.Name -eq 'ffmpeg' } | Select-Object -First 1
+          if (-not $ffmpeg) { throw 'The installer put no ffmpeg on the computer.' }
+          $home_dir = $ffmpeg.Directory.Parent.Parent
+          if ($home_dir.Name -eq 'resources') { $home_dir = $home_dir.Parent }
+          $program = Get-ChildItem $home_dir.FullName -Filter *.exe | Where-Object { $_.Name -notmatch 'uninstall' } | Select-Object -First 1
+          Write-Host "Installed program: $($program.FullName)"
+          Start-Process -Wait -FilePath $program.FullName -ArgumentList '--tools-report', "$env:RUNNER_TEMP\installed.txt"
+          node scripts/check-tools-report.mjs "$env:RUNNER_TEMP\installed.txt"
+
+      - name: Sizes
+        run: ls -l target/release/bundle/*/ | grep -Ei '\.(deb|appimage|dmg|exe)$' || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ matrix.os }}
+          if-no-files-found: error
+          path: |
+            target/release/bundle/deb/*.deb
+            target/release/bundle/appimage/*.AppImage
+            target/release/bundle/dmg/*.dmg
+            target/release/bundle/nsis/*.exe
+
+  draft:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: downloaded
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir installers
+          find downloaded -type f -exec mv {} installers/ \;
+          cd installers
+          sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file ../.github/release-notes.md -- *
