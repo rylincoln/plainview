@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CaseView, ImportEvent, Line, ModelView, SourceFile, SpeechEvent, SpeechView } from "./api";
+import type { CaseView, Flag, ImportEvent, Line, ModelView, QuoteNow, SourceFile, SpeechEvent, SpeechView } from "./api";
 import { type Backend, CaseStore, type Probe } from "./caseStore";
 
 function source(id: string): SourceFile {
@@ -122,6 +122,15 @@ class Fake implements Backend {
   addSpeaker = (name: string) => this.answer(`add speaker ${name}`);
   renameSpeaker = (id: string, name: string) => this.answer(`rename speaker ${id} ${name}`);
   removeSpeaker = (id: string) => this.answer(`remove speaker ${id}`);
+  quoted: Record<string, QuoteNow> = {};
+  addFlag = (sourceId: string, localS: number, note: string, line: { source_id: string; first: number } | null) =>
+    this.answer(`flag ${sourceId} ${localS} ${note} ${line ? line.first : "-"}`);
+  setFlagNote = (id: string, note: string) => this.answer(`note ${id} ${note}`);
+  removeFlag = (id: string) => this.answer(`unflag ${id}`);
+  quotes = async () => {
+    this.calls.push("quotes");
+    return this.quoted;
+  };
   startTranscription = async (model: string) => void this.calls.push(`transcribe ${model}`);
   stopTranscription = async () => void this.calls.push("stop speech");
   dropTranscript = async (id: string) => {
@@ -559,5 +568,69 @@ describe("transcripts", () => {
     await settle();
     expect(fake.calls).toContain("remove speaker s1");
     expect(store.state.lines.a[0].speaker).toBeNull();
+  });
+});
+
+describe("flags", () => {
+  const flagOf = (id: string, quoted: boolean): Flag => ({
+    id,
+    source_id: "a",
+    local_s: 5,
+    note: "",
+    created: "",
+    ...(quoted ? { quote: { source_id: "a", first: 0, end: 2, text: "as flagged" } } : {}),
+  });
+  const withFlags = (flags: Flag[]): CaseView => {
+    const view = caseOf(["a"]);
+    return { ...view, case: { ...view.case, flags } };
+  };
+
+  it("are made, noted and removed through the case, and a new one is named", async () => {
+    const { fake, store } = setup();
+    checked(fake, ["a"]);
+    store.adopt(caseOf(["a"]));
+    await settle();
+    fake.calls = [];
+
+    fake.next = withFlags([flagOf("f1", false), flagOf("f2", false)]);
+    expect(await store.flag("a", 5, "Look", null)).toBe("f2");
+    expect(await store.noteFlag("f2", "Look again")).toBe(true);
+    fake.next = withFlags([flagOf("f1", false)]);
+    expect(await store.unflag("f2")).toBe(true);
+    expect(fake.calls).toEqual(["flag a 5 Look -", "note f2 Look again", "unflag f2"]);
+    expect(store.state.view?.case.flags).toHaveLength(1);
+  });
+
+  it("show their quotes as the lines now read", async () => {
+    const { fake, store } = setup();
+    checked(fake, ["a"]);
+    fake.quoted = { f1: { text: "as flagged", corrected: false } };
+    store.adopt(withFlags([flagOf("f1", true)]));
+    await settle();
+    expect(store.state.quotes.f1.text).toBe("as flagged");
+
+    // The line is corrected, and the quote is read again.
+    fake.quoted = { f1: { text: "as corrected", corrected: true } };
+    await store.editLine("a", 0, "as corrected");
+    await settle();
+    expect(store.state.quotes.f1).toEqual({ text: "as corrected", corrected: true });
+
+    // With no quoting flag left there is nothing to ask for.
+    fake.calls = [];
+    fake.next = withFlags([]);
+    await store.unflag("f1");
+    await settle();
+    expect(fake.calls).not.toContain("quotes");
+    expect(store.state.quotes).toEqual({});
+  });
+
+  it("answer null when a flag could not be made", async () => {
+    const { fake, store } = setup();
+    checked(fake, ["a"]);
+    store.adopt(caseOf(["a"]));
+    await settle();
+    fake.addFlag = () => Promise.reject("9 s is not a moment in a.mp4");
+    expect(await store.flag("a", 9, "", null)).toBeNull();
+    expect(store.state.error).toMatch(/not a moment/);
   });
 });

@@ -8,6 +8,7 @@ import type {
   ImportEvent,
   Line,
   ModelView,
+  QuoteNow,
   Settings,
   SpeechEvent,
   SpeechView,
@@ -50,6 +51,15 @@ export interface Backend {
   addSpeaker(name: string): Promise<CaseView>;
   renameSpeaker(id: string, name: string): Promise<CaseView>;
   removeSpeaker(id: string): Promise<CaseView>;
+  addFlag(
+    sourceId: string,
+    localS: number,
+    note: string,
+    line: { source_id: string; first: number } | null,
+  ): Promise<CaseView>;
+  setFlagNote(id: string, note: string): Promise<CaseView>;
+  removeFlag(id: string): Promise<CaseView>;
+  quotes(): Promise<Record<string, QuoteNow>>;
   startTranscription(model: string): Promise<void>;
   stopTranscription(): Promise<void>;
   dropTranscript(id: string): Promise<SpeechView>;
@@ -105,6 +115,8 @@ export interface CaseState {
    * audio they are of.
    */
   lines: Record<string, Line[]>;
+  /** What the quote of each flag that has one says now, by flag id. */
+  quotes: Record<string, QuoteNow>;
 }
 
 const EMPTY: CaseState = {
@@ -115,6 +127,7 @@ const EMPTY: CaseState = {
   work: null,
   speech: null,
   lines: {},
+  quotes: {},
 };
 
 /** Whether the case is lined up and nothing is being imported. */
@@ -161,15 +174,16 @@ export class CaseStore {
   adopt(view: CaseView): void {
     this.showing++;
     this.speechHeld = false;
-    this.set({ view, progress: null, stopping: false, work: null, speech: null, lines: {} });
+    this.set({ view, progress: null, stopping: false, work: null, speech: null, lines: {}, quotes: {} });
     void this.checkPictures();
     void this.refreshSpeech();
+    void this.refreshQuotes();
   }
 
   close(): void {
     this.backend.closeCase().catch(this.fail);
     this.showing++;
-    this.set({ view: null, progress: null, stopping: false, work: null, speech: null, lines: {} });
+    this.set({ view: null, progress: null, stopping: false, work: null, speech: null, lines: {}, quotes: {} });
   }
 
   /** Adds the videos among `paths` and brings the case up to date. */
@@ -261,6 +275,7 @@ export class CaseStore {
       // An answer still on its way is about the transcript thrown away.
       this.shown[id] = ++this.asked;
       this.set({ speech: { ...speech, loading: false, leftS: null }, lines });
+      void this.refreshQuotes();
     } catch (e) {
       if (current()) this.fail(e);
     }
@@ -297,6 +312,29 @@ export class CaseStore {
   /** Takes a speaker off the list; their lines lose the label. */
   removeSpeaker(id: string): Promise<boolean> {
     return this.edit(() => this.backend.removeSpeaker(id));
+  }
+
+  /**
+   * Flags the moment `localS` seconds into the video `sourceId`. `line` is
+   * the transcript line it is flagged from, if any. Answers the new flag's
+   * id, or null if it could not be made.
+   */
+  async flag(
+    sourceId: string,
+    localS: number,
+    note: string,
+    line: { source_id: string; first: number } | null,
+  ): Promise<string | null> {
+    const made = await this.edit(() => this.backend.addFlag(sourceId, localS, note, line));
+    return (made && this.state.view?.case.flags?.at(-1)?.id) || null;
+  }
+
+  noteFlag(id: string, note: string): Promise<boolean> {
+    return this.edit(() => this.backend.setFlagNote(id, note));
+  }
+
+  unflag(id: string): Promise<boolean> {
+    return this.edit(() => this.backend.removeFlag(id));
   }
 
   /** What this computer can show of the video `id`. */
@@ -343,6 +381,7 @@ export class CaseStore {
       if (view.needs_import) await this.startImport([]);
       else void this.checkPictures();
       void this.refreshSpeech();
+      void this.refreshQuotes();
       return true;
     } catch (e) {
       if (current()) this.fail(e);
@@ -359,6 +398,7 @@ export class CaseStore {
     const current = this.sameCase();
     try {
       await this.showLines(id, change, current);
+      void this.refreshQuotes();
       return current();
     } catch (e) {
       if (current()) this.fail(e);
@@ -420,6 +460,22 @@ export class CaseStore {
       if (!current() || this.state.speech?.running) return;
       const chosen = models.find((m) => m.id === settings.model && m.present);
       if (chosen) await this.transcribe(chosen.id);
+    } catch (e) {
+      if (current()) this.fail(e);
+    }
+  }
+
+  /** Reads what the flags' quotes say now: a correction changes them. */
+  private async refreshQuotes(): Promise<void> {
+    const current = this.sameCase();
+    const quoting = this.state.view?.case.flags?.some((f) => f.quote);
+    if (!quoting) {
+      if (Object.keys(this.state.quotes).length) this.set({ quotes: {} });
+      return;
+    }
+    try {
+      const quotes = await this.backend.quotes();
+      if (current()) this.set({ quotes });
     } catch (e) {
       if (current()) this.fail(e);
     }

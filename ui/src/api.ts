@@ -59,6 +59,7 @@ export interface Case {
   /** The language spoken, when the reviewer has said which. */
   language?: string;
   speakers?: Speaker[];
+  flags?: Flag[];
 }
 
 export interface FileView {
@@ -93,6 +94,34 @@ export interface Speaker {
   id: string;
   name: string;
 }
+
+/** Words of a transcript that a flag was made from, as they were then. */
+export interface Quote {
+  source_id: string;
+  first: number;
+  end: number;
+  text: string;
+}
+
+/** A moment the reviewer has marked, as a position in one video's own file. */
+export interface Flag {
+  id: string;
+  source_id: string;
+  local_s: number;
+  note: string;
+  quote?: Quote;
+  created: string;
+}
+
+/** A flag's quote as it reads now. */
+export interface QuoteNow {
+  text: string;
+  /** Whether any of it is a person's correction. */
+  corrected: boolean;
+}
+
+export type ExportWhat = { kind: "transcript"; source_id: string } | { kind: "all_transcripts" } | { kind: "flags" };
+export type ExportFormat = "text" | "pdf" | "csv";
 
 /** A line of a transcript as the reviewer has it. */
 export interface Line {
@@ -182,6 +211,13 @@ export const api = {
   addSpeaker: (name: string) => invoke<CaseView>("add_speaker", { name }),
   renameSpeaker: (id: string, name: string) => invoke<CaseView>("rename_speaker", { id, name }),
   removeSpeaker: (id: string) => invoke<CaseView>("remove_speaker", { id }),
+  addFlag: (sourceId: string, localS: number, note: string, line: { source_id: string; first: number } | null) =>
+    invoke<CaseView>("add_flag", { sourceId, localS, note, line }),
+  setFlagNote: (id: string, note: string) => invoke<CaseView>("set_flag_note", { id, note }),
+  removeFlag: (id: string) => invoke<CaseView>("remove_flag", { id }),
+  quotes: () => invoke<Record<string, QuoteNow>>("quotes"),
+  /** Writes a transcript or the list of flags to the file `to`. */
+  exportFile: (what: ExportWhat, format: ExportFormat, to: string) => invoke<void>("export", { what, format, to }),
   dropTranscript: (id: string) => invoke<SpeechView>("drop_transcript", { id }),
   models: () => invoke<ModelView[]>("models"),
   downloadModel: (id: string) => invoke<ModelView[]>("download_model", { id }),

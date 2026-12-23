@@ -58,6 +58,21 @@ next. Pick a line in the transcript to see these. What the model heard is
 kept underneath: a corrected line is marked as corrected, shows the model's
 words when picked, and can be put back.
 
+### Flags and exports
+
+Flag a moment with the Flag button or the F key and write a note about it,
+or pick a transcript line and flag that, which keeps the line as a quote.
+Flags are listed beside the videos and marked on the timeline.
+
+Export writes a file you can print or send: the transcript of one video, of
+all videos in the order things were said, or the flagged moments with your
+notes. Each file names every original video with its SHA-256 fingerprint,
+gives every time as a position in one of those files, says that the
+transcript was made by a machine, and marks the lines a person corrected.
+Transcripts and flags can be saved as PDF or plain text, and flags also as a
+table (CSV). A PDF made here can only show the letters of Western European
+languages; for any other writing, save the text file.
+
 ### Checking playback on your computer
 
 The app can play four generated test videos together for about half a minute

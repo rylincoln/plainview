@@ -7,6 +7,9 @@ import { Player } from "./player";
 import { errorText, text } from "./text";
 import { TranscriptPanel } from "./TranscriptPanel";
 import type { CaseStore, Speech } from "./caseStore";
+import { ExportDialog } from "./ExportDialog";
+import { FlagsPanel } from "./FlagsPanel";
+import { anchorFor, type PlacedFlag, placedFlags } from "./flags";
 import { ModelsDialog } from "./ModelsDialog";
 import {
   type Camera,
@@ -64,6 +67,16 @@ export function Viewer({ view, store, speech, onBack, onAddVideos, onRemove }: P
   const [big, setBig] = useState<string | null>(null);
   const [placing, setPlacing] = useState<string | null>(null);
   const [choosingModel, setChoosingModel] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [freshFlag, setFreshFlag] = useState<string | null>(null);
+  const flags = useMemo(() => placedFlags(view.case.flags ?? [], cams), [view.case.flags, cams]);
+
+  /** Flags the moment now showing, against the video being listened to. */
+  const flagNow = useCallback(async () => {
+    const anchor = anchorFor(cams, player.listenId, player.T);
+    if (!anchor) return store.report(text.flags.nowhere);
+    setFreshFlag(await store.flag(anchor.sourceId, anchor.local, "", null));
+  }, [cams, player, store]);
   const [stills, setStills] = useState<string[]>([]);
   const [struggling, setStruggling] = useState(false);
   const [toldOnce, setToldOnce] = useState(false);
@@ -83,6 +96,7 @@ export function Viewer({ view, store, speech, onBack, onAddVideos, onRemove }: P
       const tag = (e.target as HTMLElement).tagName.toLowerCase();
       if (tag === "input" || tag === "textarea" || tag === "select") return;
       if (e.code === "Space") player.setPlaying(!player.playing);
+      else if (e.code === "KeyF" && !e.metaKey && !e.ctrlKey && !e.altKey) void flagNow();
       else if (e.code === "ArrowLeft") player.seek(player.T - (e.shiftKey ? 30 : 5));
       else if (e.code === "ArrowRight") player.seek(player.T + (e.shiftKey ? 30 : 5));
       else return;
@@ -90,7 +104,7 @@ export function Viewer({ view, store, speech, onBack, onAddVideos, onRemove }: P
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [player]);
+  }, [player, flagNow]);
 
   const reading = view.case.wall_clock;
   const clock =
@@ -152,6 +166,7 @@ export function Viewer({ view, store, speech, onBack, onAddVideos, onRemove }: P
           </select>
         </label>
         <span className="grow" />
+        <button onClick={() => setExporting(true)}>{text.exporting.open}</button>
         <strong>{view.case.name}</strong>
       </header>
       <div className="viewer">
@@ -172,7 +187,7 @@ export function Viewer({ view, store, speech, onBack, onAddVideos, onRemove }: P
               />
             ))}
           </div>
-          <Strip view={view} player={player} />
+          <Strip view={view} player={player} flags={flags} />
         </div>
         <div className="right">
           <TranscriptPanel
@@ -182,8 +197,19 @@ export function Viewer({ view, store, speech, onBack, onAddVideos, onRemove }: P
             store={store}
             speech={speech}
             onModels={() => setChoosingModel(true)}
+            onFlag={async (sourceId, line) =>
+              setFreshFlag(await store.flag(sourceId, line.start_s, "", { source_id: sourceId, first: line.first }))
+            }
           />
           <div className="cards">
+          <FlagsPanel
+            flags={flags}
+            quotes={store.state.quotes}
+            player={player}
+            store={store}
+            fresh={freshFlag}
+            onFlagNow={() => void flagNow()}
+          />
           <div className="row">
             <h2 className="grow">{text.viewer.cameras}</h2>
             <button onClick={onAddVideos}>{text.importing.addMore}</button>
@@ -244,6 +270,7 @@ export function Viewer({ view, store, speech, onBack, onAddVideos, onRemove }: P
           </div>
         </div>
       </div>
+      {exporting && <ExportDialog view={view} listenId={listenId} onClose={() => setExporting(false)} />}
       {choosingModel && (
         <ModelsDialog store={store} language={view.case.language ?? null} onClose={() => setChoosingModel(false)} />
       )}
@@ -318,7 +345,7 @@ function Pane({ cam, player, file, listening, big, noPicture, onBig, onFind, onC
   );
 }
 
-function Strip({ view, player }: { view: CaseView; player: Player }) {
+function Strip({ view, player, flags }: { view: CaseView; player: Player; flags: PlacedFlag[] }) {
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const head = useRef<HTMLDivElement>(null);
@@ -375,6 +402,21 @@ function Strip({ view, player }: { view: CaseView; player: Player }) {
       }}
     >
       <canvas ref={canvas} />
+      {flags.map(
+        ({ flag, T }) =>
+          T !== null && (
+            <div
+              key={flag.id}
+              className="flagmark"
+              style={{ left: `${(T / (player.total || 1)) * 100}%` }}
+              title={text.flags.mark(hms(T), flag.note)}
+              onClick={(e) => {
+                e.stopPropagation();
+                player.seek(T);
+              }}
+            />
+          ),
+      )}
       <div className="head" ref={head} />
     </div>
   );

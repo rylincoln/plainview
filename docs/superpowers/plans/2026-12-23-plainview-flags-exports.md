@@ -94,3 +94,25 @@ Work on a `flags-exports` branch, a commit per task, merged when the checks pass
 - PDFs for writing outside Windows-1252 (Polish, Cyrillic, Greek, Arabic, Hindi, Chinese, Japanese, Korean and others) are not made; the text file is. Lifting this means shipping fonts.
 - US Letter only.
 - Exports are not recorded in the case's processing log, so that exporting never needs to change the case.
+
+## Amendments made during execution
+
+These override the text above.
+
+- **`quoted` answers the text and whether a person corrected any of it**, so that a quote can carry the same mark as a transcript line.
+- **The session gives quotes as they read now by flag id** (`quotes`), not a list of flag views: the flags themselves are already in the case the window holds.
+- **Positions in the flag list are to a tenth of a second** (`H:MM:SS.t`); transcript lines are to the second.
+- **The CLI has an `export` command**, used to check the files against other programs.
+- **The CSV starts with a byte-order mark**, without which spreadsheet programs misread accents.
+- **A flag made with the button or the F key is kept against the video being listened to**, or the first one recording if that one is not.
+
+### Checked
+
+- macOS: `cargo test --workspace`, clippy, and the front end's typecheck, tests and build.
+- PDFs of a real case (14 and 82 pages), made from the command line, open without complaint in `pdftotext`, `pdfinfo` and Ghostscript, and every row of the text export is found in the PDF's text.
+
+### Not yet checked
+
+- Nothing of this stage has been looked at on screen: the flags panel, the marks on the timeline, the F key, the export dialog and its save dialog.
+- No export has been read by a person for whether it says what it should.
+- The PDFs have not been opened in Preview, Adobe Reader or a browser, nor printed.

@@ -17,6 +17,8 @@ interface Props {
   speech: Speech | null;
   /** Opens the choice of speech model. */
   onModels: () => void;
+  /** Flags the moment a line of the video `sourceId`'s transcript begins. */
+  onFlag: (sourceId: string, line: Placed) => void;
 }
 
 /** The value of the speaker chooser that opens the list of speakers. */
@@ -27,7 +29,7 @@ const MIXED = "?";
  * What is said on the camera being listened to, following playback, and
  * where the reviewer corrects it and says who spoke.
  */
-export function TranscriptPanel({ view, cams, player, store, speech, onModels }: Props) {
+export function TranscriptPanel({ view, cams, player, store, speech, onModels, onFlag }: Props) {
   const listenId = usePlayer(player, (p) => p.listenId);
   const sourceId = transcribedFor(view.case.sync, speech?.tracks ?? [], listenId);
   const heard = sourceId ? store.state.lines[sourceId] : undefined;
@@ -226,6 +228,9 @@ export function TranscriptPanel({ view, cams, player, store, speech, onModels }:
                 onClick={() => void store.mergeLine(sourceId, one.first)}
               >
                 {text.speech.join}
+              </button>
+              <button disabled={busy} onClick={() => onFlag(sourceId, one)}>
+                {text.flags.line}
               </button>
             </>
           )}
