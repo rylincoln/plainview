@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::{self, Model, ModelView};
 use crate::store::{Recent, Settings, Store};
+use crate::update::{self, Update};
 
 /// What a command answers: a value, or a message to show.
 pub type Res<T> = Result<T, String>;
@@ -203,6 +204,8 @@ impl Drop for Claim {
 pub struct Session {
     store: Store,
     state: Arc<Mutex<State>>,
+    /// The folder of ffmpeg and ffprobe that came with the app, if any.
+    bundled_tools: Option<PathBuf>,
 }
 
 impl Session {
@@ -210,7 +213,15 @@ impl Session {
         Self {
             store,
             state: Arc::default(),
+            bundled_tools: None,
         }
+    }
+
+    /// Has ffmpeg and ffprobe looked for in `dir`, after the folder chosen
+    /// in the settings and before the rest of the computer.
+    pub fn with_bundled_tools(mut self, dir: PathBuf) -> Self {
+        self.bundled_tools = Some(dir);
+        self
     }
 
     pub fn recent(&self) -> Vec<RecentView> {
@@ -763,8 +774,52 @@ impl Session {
         Ok(settings)
     }
 
+    /// Keeps the user's answer to whether the app may ask about new versions.
+    pub fn set_check_updates(&self, allowed: bool) -> Res<Settings> {
+        let settings = Settings {
+            check_updates: Some(allowed),
+            ..self.store.settings()
+        };
+        self.store
+            .save_settings(&settings)
+            .map_err(|e| e.to_string())?;
+        Ok(settings)
+    }
+
+    /// A released version newer than `current`, if the user has said the app
+    /// may ask and there is one. Without that yes, nothing is asked.
+    pub fn check_update(
+        &self,
+        repository: &str,
+        current: &str,
+        agent: &str,
+    ) -> Res<Option<Update>> {
+        if self.store.settings().check_updates != Some(true) {
+            return Ok(None);
+        }
+        update::check(repository, current, agent)
+    }
+
+    /// [`Session::check_update`], asking at any address.
+    pub fn check_update_at(
+        &self,
+        api: &str,
+        current: &str,
+        agent: &str,
+        releases: &str,
+    ) -> Res<Option<Update>> {
+        if self.store.settings().check_updates != Some(true) {
+            return Ok(None);
+        }
+        update::check_at(api, current, agent, releases)
+    }
+
     fn tools(&self) -> Res<Tools> {
-        Tools::locate(self.store.settings().ffmpeg_dir.as_deref()).map_err(tools_message)
+        let dirs: Vec<PathBuf> = [self.store.settings().ffmpeg_dir, self.bundled_tools.clone()]
+            .into_iter()
+            .flatten()
+            .collect();
+        Tools::locate_in(&dirs).map_err(tools_message)
     }
 
     /// Changes the open case and saves it.

@@ -18,6 +18,7 @@ use crate::session::{
     SpeechEvent, SpeechView,
 };
 use crate::store::{Settings, Store};
+use crate::update::Update;
 
 /// The event that carries an [`ImportEvent`] to the window.
 const IMPORT_EVENT: &str = "import";
@@ -33,7 +34,13 @@ const SELF_TEST_FLAG: &str = "--self-test";
 
 pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let dir = app.path().app_data_dir()?;
-    let session = Session::new(Store::new(dir));
+    let mut session = Session::new(Store::new(dir));
+    // An installed app brings its own ffmpeg; one run from source does not.
+    if let Ok(bundled) = app.path().resource_dir().map(|dir| dir.join("ffmpeg")) {
+        if bundled.is_dir() {
+            session = session.with_bundled_tools(bundled);
+        }
+    }
     // A case folder given on the command line is opened straight away. If it
     // cannot be, the app starts on its list of cases as usual.
     if let Some(arg) = std::env::args_os().nth(1).filter(|a| a != SELF_TEST_FLAG) {
@@ -87,6 +94,8 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         remove_flag,
         quotes,
         export,
+        set_check_updates,
+        check_update,
         drop_transcript,
         models,
         download_model,
@@ -458,6 +467,24 @@ fn export(
     let name = app.config().product_name.clone();
     let made_with = format!("{} {}", name.unwrap_or(info.name.clone()), info.version);
     session.export(&what, format, &to, &made_with)
+}
+
+#[tauri::command(async)]
+fn set_check_updates(session: State<Session>, allowed: bool) -> Res<Settings> {
+    session.set_check_updates(allowed)
+}
+
+/// A newer released version, if the user lets the app ask and there is one.
+#[tauri::command(async)]
+fn check_update(app: AppHandle, session: State<Session>) -> Res<Option<Update>> {
+    let info = app.package_info();
+    // The server is told the program's name and version, as any is.
+    let agent = format!("{}/{}", info.name, info.version);
+    session.check_update(
+        env!("CARGO_PKG_REPOSITORY"),
+        &info.version.to_string(),
+        &agent,
+    )
 }
 
 #[tauri::command(async)]

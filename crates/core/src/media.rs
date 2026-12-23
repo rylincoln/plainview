@@ -30,18 +30,24 @@ pub struct Tools {
 impl Tools {
     /// Looks for each program in `dir` first, then on `PATH`.
     pub fn locate(dir: Option<&Path>) -> Result<Tools> {
+        Self::locate_in(&dir.map(Path::to_path_buf).into_iter().collect::<Vec<_>>())
+    }
+
+    /// Looks for each program in each of `dirs` in turn, then on `PATH`. The
+    /// two need not be found in the same place.
+    pub fn locate_in(dirs: &[PathBuf]) -> Result<Tools> {
         Ok(Tools {
-            ffmpeg: find_program("ffmpeg", dir)?,
-            ffprobe: find_program("ffprobe", dir)?,
+            ffmpeg: find_program("ffmpeg", dirs)?,
+            ffprobe: find_program("ffprobe", dirs)?,
         })
     }
 }
 
-fn find_program(name: &'static str, dir: Option<&Path>) -> Result<PathBuf> {
+fn find_program(name: &'static str, dirs: &[PathBuf]) -> Result<PathBuf> {
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let path_var = std::env::var_os("PATH").unwrap_or_default();
-    dir.map(Path::to_path_buf)
-        .into_iter()
+    dirs.iter()
+        .cloned()
         .chain(std::env::split_paths(&path_var))
         // An empty entry would mean "the current directory".
         .filter(|d| !d.as_os_str().is_empty())

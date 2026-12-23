@@ -137,7 +137,7 @@ class Fake implements Backend {
     this.calls.push(`drop transcript ${id}`);
     return this.speech;
   };
-  settings = async () => ({ ffmpeg_dir: null, model: this.chosen });
+  settings = async () => ({ ffmpeg_dir: null, model: this.chosen, check_updates: null });
   models = async () => this.offered;
   onSpeech = (handler: (event: SpeechEvent) => void) => {
     this.speechHandler = handler;

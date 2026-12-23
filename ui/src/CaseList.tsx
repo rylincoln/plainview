@@ -1,6 +1,6 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useState } from "react";
-import { api, type CaseView, errorText, type Recent, type Settings } from "./api";
+import { api, type CaseView, errorText, type Recent, type Settings, type Update } from "./api";
 import { text } from "./text";
 
 interface Props {
@@ -18,10 +18,33 @@ export function CaseList({ onOpen, onError, onSelfTest }: Props) {
   const [recent, setRecent] = useState<Recent[]>([]);
   const [creating, setCreating] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /** Whether the question about checking for new versions is still open. */
+  const [asking, setAsking] = useState(false);
+  const [update, setUpdate] = useState<Update | null>(null);
 
   useEffect(() => {
     api.recentCases().then(setRecent, (e) => onError(errorText(e)));
   }, [onError]);
+
+  // A check that fails says nothing: being offline is not worth a message.
+  const look = () => api.checkUpdate().then(setUpdate, () => {});
+  useEffect(() => {
+    api.settings().then(
+      (settings) => {
+        setAsking(settings.check_updates === null);
+        if (settings.check_updates) void look();
+      },
+      () => {},
+    );
+  }, []);
+  const answer = (allowed: boolean) =>
+    api.setCheckUpdates(allowed).then(
+      () => {
+        setAsking(false);
+        if (allowed) void look();
+      },
+      (e) => onError(errorText(e)),
+    );
 
   const run = (work: () => Promise<void>) => work().catch((e) => onError(errorText(e)));
 
@@ -32,6 +55,25 @@ export function CaseList({ onOpen, onError, onSelfTest }: Props) {
         <button onClick={() => setSettingsOpen(true)}>{text.settings.title}</button>
       </div>
       <p className="muted">{text.cases.intro}</p>
+      {asking && (
+        <div className="card">
+          <strong>{text.updates.question}</strong>
+          <div className="note">{text.updates.detail}</div>
+          <div className="row">
+            <button onClick={() => void answer(true)}>{text.updates.yes}</button>
+            <button onClick={() => void answer(false)}>{text.updates.no}</button>
+          </div>
+        </div>
+      )}
+      {update && (
+        <div className="card">
+          <div className="row">
+            <strong className="grow">{text.updates.available(update.version)}</strong>
+            <button onClick={() => setUpdate(null)}>{text.updates.dismiss}</button>
+          </div>
+          <div className="note path selectable">{update.url}</div>
+        </div>
+      )}
       <div className="row">
         <button className="primary" onClick={() => setCreating(true)}>
           {text.cases.newCase}
@@ -133,6 +175,8 @@ function SettingsDialog({ onError, onClose }: { onError: (m: string) => void; on
     api.settings().then(setSettings, (e) => onError(errorText(e)));
   }, [onError]);
   const set = (dir: string | null) => api.setFfmpegDir(dir).then(setSettings, (e) => onError(errorText(e)));
+  const allow = (allowed: boolean) =>
+    api.setCheckUpdates(allowed).then(setSettings, (e) => onError(errorText(e)));
   return (
     <div className="overlay" onClick={onClose}>
       <div className="dialog" onClick={(e) => e.stopPropagation()}>
@@ -150,6 +194,16 @@ function SettingsDialog({ onError, onClose }: { onError: (m: string) => void; on
           </div>
           <div className="note">{text.settings.ffmpegHint}</div>
         </div>
+        <label className="row">
+          <input
+            type="checkbox"
+            checked={settings?.check_updates === true}
+            disabled={!settings}
+            onChange={(e) => void allow(e.currentTarget.checked)}
+          />
+          {text.settings.updates}
+        </label>
+        <div className="note">{text.updates.detail}</div>
         <div className="row">
           <span className="grow" />
           <button onClick={onClose}>{text.settings.close}</button>

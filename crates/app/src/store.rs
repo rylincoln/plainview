@@ -27,6 +27,10 @@ pub struct Settings {
     /// The speech model to transcribe with: one of the ids in `models`.
     #[serde(default)]
     pub model: Option<String>,
+    /// Whether the app may ask GitHub if a newer version has been released.
+    /// `None` until the user has answered; nothing is asked meanwhile.
+    #[serde(default)]
+    pub check_updates: Option<bool>,
 }
 
 /// The folder holding the app's own files.

@@ -5,6 +5,7 @@ mod commands;
 pub mod models;
 pub mod session;
 pub mod store;
+pub mod update;
 
 pub fn run() {
     tauri::Builder::default()

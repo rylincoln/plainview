@@ -230,10 +230,20 @@ export const text = {
   settings: {
     title: "Settings",
     ffmpeg: "Folder that holds ffmpeg and ffprobe",
-    ffmpegHint: "Leave empty if ffmpeg is installed for the whole computer.",
+    ffmpegHint: "Leave empty to use the ffmpeg that came with the app, or the one installed for the whole computer.",
+    updates: "Check for a new version when the app starts",
     choose: "Choose…",
     clear: "Clear",
     close: "Close",
+  },
+  updates: {
+    question: "May this app check for new versions?",
+    detail:
+      "If you say yes, each time it starts it asks github.com for the number of the latest version, and tells you when there is a newer one. Nothing about you, your cases or your videos is sent, though GitHub sees this computer's internet address, as any website you visit does. Nothing is downloaded or installed. You can change this in Settings.",
+    yes: "Yes, check",
+    no: "No",
+    available: (version: string) => `Version ${version} is out. You can get it here:`,
+    dismiss: "Not now",
   },
   selfTest: {
     title: "Playback check",

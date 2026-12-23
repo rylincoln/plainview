@@ -165,6 +165,24 @@ fn locate_prefers_given_dir() {
 }
 
 #[test]
+fn several_folders_are_searched_in_order_before_path() {
+    let (first, second) = (tempdir().unwrap(), tempdir().unwrap());
+    let name = |program: &str| format!("{program}{}", std::env::consts::EXE_SUFFIX);
+    std::fs::write(second.path().join(name("ffmpeg")), b"").unwrap();
+    std::fs::write(second.path().join(name("ffprobe")), b"").unwrap();
+    std::fs::write(first.path().join(name("ffprobe")), b"").unwrap();
+    let dirs = [
+        first.path().join("nope"),
+        first.path().to_path_buf(),
+        second.path().to_path_buf(),
+    ];
+    let t = Tools::locate_in(&dirs).unwrap();
+    assert_eq!(t.ffmpeg, second.path().join(name("ffmpeg")));
+    assert_eq!(t.ffprobe, first.path().join(name("ffprobe")));
+    assert!(Tools::locate_in(&[]).unwrap().ffmpeg.is_file());
+}
+
+#[test]
 fn not_a_video_is_tool_failed() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("notes.mp4");

@@ -28,6 +28,7 @@ h2 { font-size: 14px; margin: 0 0 6px; }
 .form { display: flex; flex-direction: column; gap: 10px; }
 .form label { display: flex; flex-direction: column; gap: 4px; }
 .path { word-break: break-all; }
+.selectable { user-select: text; -webkit-user-select: text; }
 
 header.bar { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .clock { font: 600 22px/1 ui-monospace, SFMono-Regular, Menlo, monospace; }

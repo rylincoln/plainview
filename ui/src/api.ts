@@ -87,6 +87,15 @@ export interface Settings {
   ffmpeg_dir: string | null;
   /** The speech model to transcribe with. */
   model: string | null;
+  /** Whether the app may ask if a newer version is out; null until answered. */
+  check_updates: boolean | null;
+}
+
+/** A released version newer than the one running. */
+export interface Update {
+  version: string;
+  /** The page to get it from. */
+  url: string;
 }
 
 /** Someone heard in the recordings, as the reviewer names them. */
@@ -228,6 +237,9 @@ export const api = {
   selfTestOnly: () => invoke<boolean>("self_test_only"),
   settings: () => invoke<Settings>("settings"),
   setFfmpegDir: (dir: string | null) => invoke<Settings>("set_ffmpeg_dir", { dir }),
+  setCheckUpdates: (allowed: boolean) => invoke<Settings>("set_check_updates", { allowed }),
+  /** Asks only if the user has allowed it; null when there is nothing newer. */
+  checkUpdate: () => invoke<Update | null>("check_update"),
 };
 
 export function onImport(handler: (event: ImportEvent) => void): Promise<UnlistenFn> {
