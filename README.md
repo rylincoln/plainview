@@ -1,10 +1,30 @@
 # Plainview
 
-Puts video recordings of the same event from several cameras on one shared
-timeline, plays them in step, and transcribes what is said. You can correct
-the transcript and say who spoke each line.
+A desktop app for reviewing video recordings of one event from several
+cameras. It runs entirely on your own computer.
 
-Status: early development.
+- Puts the videos on one shared timeline, lined up by their sound, and plays
+  them in step.
+- Transcribes what is said on each recording, with a transcript you can
+  search, correct and label by speaker.
+- Lets you flag moments with your own notes.
+- Exports transcripts and flagged moments as PDF, text or CSV, with every
+  time given as a position in a named, fingerprinted original file.
+
+Your videos are never changed, moved or copied, and nothing is sent anywhere.
+
+## Status
+
+Early development, and not yet released. There are no installers: for now
+the app is built from source, as described below.
+
+- Everything listed above is built and covered by automated tests on Linux
+  and Windows, and by the same tests run on macOS.
+- Lining up, transcribing and exporting have been run on real recordings on
+  macOS (Apple Silicon) from the command line.
+- The window itself has had little checking by hand, on any system, and
+  playback has not been tried on Windows or Linux at all. Reports are
+  welcome; see "Checking playback on your computer".
 
 ## Why this exists
 
@@ -99,6 +119,13 @@ Transcribe every audio track of a synced case with a whisper.cpp model file,
 carrying on from wherever an earlier run stopped:
 
     cargo run --release -p plainview-cli -- transcribe --case <case-dir> --model <model.bin> [--print]
+
+Write a transcript or the list of flags to a file, as the app's Export does.
+`--what` is a video's id (its `id` in the case's `case.json`), `all` or `flags`; the file
+must end in `.txt`, `.pdf` or, for flags, `.csv`, and be outside the case
+folder:
+
+    cargo run --release -p plainview-cli -- export --case <case-dir> --what <video-id>|all|flags --to <file>
 
 Check the case's offsets against a reference JSON file, which lists
 `cameras` with a `file` name and an `offset` in seconds. It exits 0 only if
