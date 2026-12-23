@@ -98,8 +98,7 @@ export function SelfTest({ onClose }: { onClose: (() => void) | null }) {
           jumped = true;
           player.seek(player.T + JUMP_S);
         }
-        const showing = !player.gathering && cams.every((c) => player.state(c.id).error !== null);
-        samples.push({ t, spread: showing ? player.spread() : null });
+        samples.push({ t, spread: player.apart() });
         if (!tracing) return;
         debug.push(
           [t.toFixed(3), player.T.toFixed(3)]

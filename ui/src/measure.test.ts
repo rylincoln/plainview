@@ -1,5 +1,5 @@
-import { expect, test } from "vitest";
-import { type Measured, reportText, type Sample, summarise } from "./measure";
+import { describe, expect, it, test } from "vitest";
+import { type Measured, reportText, type Sample, summarise, troubleWatch } from "./measure";
 
 const cameras = [
   { label: "Camera 1 (1280x720)", picture: true, fps: 30 },
@@ -63,4 +63,31 @@ test("the report reads as plain text", () => {
   expect(text).toContain("Camera 1 (1280x720): 30.0 frames a second");
   expect(text).toContain("Camera 2 (704x480): NO PICTURE");
   expect(text).toContain("System: test");
+});
+
+describe("trouble while watching", () => {
+  /** Feeds `frames` readings and says whether any of them raised trouble. */
+  const feed = (watch: (apart: number | null) => boolean, frames: number, apart: (i: number) => number | null) =>
+    Array.from({ length: frames }, (_, i) => watch(apart(i))).some(Boolean);
+
+  it("is raised when the cameras are apart for much of a stretch", () => {
+    const watch = troubleWatch();
+    expect(feed(watch, 60 + 600, (i) => (i % 2 ? 0.3 : 0.01))).toBe(true);
+  });
+
+  it("is not raised by playback that mostly keeps together", () => {
+    const watch = troubleWatch();
+    expect(feed(watch, 60 + 1800, (i) => (i % 10 ? 0.02 : 0.3))).toBe(false);
+  });
+
+  it("does not hold starts, jumps or pauses against playback", () => {
+    // A jump every half second: apart after each one, then nothing to judge.
+    expect(feed(troubleWatch(), 6000, (i) => (i % 30 === 0 ? null : 0.3))).toBe(false);
+    // The count carries on over a pause.
+    const watch = troubleWatch();
+    expect(feed(watch, 60 + 400, () => 0.3)).toBe(false);
+    expect(feed(watch, 100, () => null)).toBe(false);
+    expect(feed(watch, 60 + 199, () => 0.3)).toBe(false);
+    expect(watch(0.3)).toBe(true);
+  });
 });

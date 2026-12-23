@@ -1,4 +1,5 @@
-// What the playback self-test concludes from what it measured.
+// What is concluded from how far apart the cameras were: the self-test's
+// verdict, and whether ordinary playback is having trouble.
 
 /** One look at the cameras while the test plays. */
 export interface Sample {
@@ -94,4 +95,42 @@ export function reportText(m: Measured, s: Summary, system: Record<string, strin
     ...Object.entries(system).map(([key, value]) => `${key}: ${value}`),
   ];
   return lines.join("\n");
+}
+
+/** Cameras this far apart, in seconds, count as out of step while watching. */
+const OUT_OF_STEP_S = 0.1;
+/** Playback is judged over this many frames at a time. */
+const JUDGED_FRAMES = 600;
+/** Out of step for more than this share of them is trouble. */
+const TROUBLE_SHARE = 0.3;
+/** Frames after a start or a jump that are not held against playback. */
+const SETTLING_FRAMES = 60;
+
+/**
+ * Judges ordinary playback. The result is given one reading per frame: how
+ * far apart the cameras are, or null when there is nothing to judge. It
+ * answers true when a stretch of playing has just ended with the cameras
+ * out of step for too much of it.
+ */
+export function troubleWatch(): (apart: number | null) => boolean {
+  let frames = 0;
+  let out = 0;
+  let settling = SETTLING_FRAMES;
+  return (apart) => {
+    if (apart === null) {
+      settling = SETTLING_FRAMES;
+      return false;
+    }
+    if (settling > 0) {
+      settling--;
+      return false;
+    }
+    frames++;
+    if (apart > OUT_OF_STEP_S) out++;
+    if (frames < JUDGED_FRAMES) return false;
+    const trouble = out / frames > TROUBLE_SHARE;
+    frames = 0;
+    out = 0;
+    return trouble;
+  };
 }

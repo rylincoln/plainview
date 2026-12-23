@@ -23,13 +23,6 @@ const MIN_FRAMES = 8;
 /** A camera that has just started is left alone this long, in seconds. */
 const START_REST_S = 0.3;
 
-export interface CameraState {
-  /** Whether the camera was recording at the current time. */
-  inRange: boolean;
-  /** Seconds the picture is ahead of where it should be; null when not showing. */
-  error: number | null;
-}
-
 export class Player {
   /** Current timeline time in seconds. */
   T = 0;
@@ -183,30 +176,29 @@ export class Player {
     this.notify();
   }
 
-  /** Whether the cameras are playing and past the start of playback or a jump. */
-  get steady(): boolean {
-    return this.playing && this.gatheringSince === null && this.joinAt === null;
-  }
-
-  /** Whether playback is waiting for the cameras to reach their places. */
-  get gathering(): boolean {
-    return this.gatheringSince !== null;
-  }
-
-  state(id: string): CameraState {
+  /** Whether the camera was recording at the current time. */
+  recording(id: string): boolean {
     const cam = this.cams.find((c) => c.id === id);
-    const video = this.videos.get(id);
-    if (!cam || !inRange(cam, this.T)) return { inRange: false, error: null };
-    if (!video || video.error || video.seeking) return { inRange: true, error: null };
-    return { inRange: true, error: video.currentTime - localAt(cam, this.T) };
+    return !!cam && inRange(cam, this.T);
   }
 
-  /** How far apart the cameras that are playing are, in seconds. */
-  spread(): number {
-    const errors = this.cams
-      .filter((c) => !this.stills.has(c.id))
-      .map((c) => this.state(c.id).error)
-      .filter((e): e is number => e !== null);
+  /**
+   * How far apart the moving cameras are right now, in seconds: the gap
+   * between the one furthest ahead of its place and the one furthest behind.
+   * Null when there is nothing to judge: while paused, while the cameras are
+   * being brought to their places after Play or a jump, and while any of them
+   * is still seeking. Cameras that are not recording, held as stills or
+   * unable to load are left out.
+   */
+  apart(): number | null {
+    if (!this.playing || this.gatheringSince !== null) return null;
+    const errors: number[] = [];
+    for (const cam of this.cams) {
+      const video = this.videos.get(cam.id);
+      if (!video || video.error || this.stills.has(cam.id) || !inRange(cam, this.T)) continue;
+      if (video.seeking) return null;
+      errors.push(video.currentTime - localAt(cam, this.T));
+    }
     return spread(errors);
   }
 

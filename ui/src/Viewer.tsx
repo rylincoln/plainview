@@ -2,6 +2,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type CaseView, fileUrl, type WallClock } from "./api";
 import { camerasOf, firstToHear, TRACK_COLORS, videoExtensions } from "./cameras";
+import { troubleWatch } from "./measure";
 import { Player } from "./player";
 import { errorText, text } from "./text";
 import type { CaseStore } from "./caseStore";
@@ -30,12 +31,6 @@ interface Props {
 
 /** Lines of picture in a smaller playback copy. */
 const SMALL_HEIGHT = 360;
-/** Cameras this far apart, in seconds, count as out of step. */
-const OUT_OF_STEP_S = 0.1;
-/** Playback is judged over this many frames at a time. */
-const JUDGED_FRAMES = 600;
-/** Out of step for more than this share of them is trouble. */
-const TROUBLE_SHARE = 0.3;
 
 export function Viewer({ view, store, onBack, onAddVideos, onRemove }: Props) {
   const cams = useMemo(() => camerasOf(view), [view]);
@@ -73,16 +68,9 @@ export function Viewer({ view, store, onBack, onAddVideos, onRemove }: Props) {
 
   // Watches whether the cameras keep in step, to offer a lighter way of playing.
   useEffect(() => {
-    let frames = 0;
-    let apart = 0;
+    const inTrouble = troubleWatch();
     return player.subscribe(() => {
-      if (!player.steady) return;
-      frames++;
-      if (player.spread() > OUT_OF_STEP_S) apart++;
-      if (frames < JUDGED_FRAMES) return;
-      if (apart / frames > TROUBLE_SHARE) setStruggling(true);
-      frames = 0;
-      apart = 0;
+      if (inTrouble(player.apart())) setStruggling(true);
     });
   }, [player]);
 
@@ -261,7 +249,7 @@ interface PaneProps {
 
 function Pane({ cam, player, file, listening, big, noPicture, onBig, onFind, onCopy }: PaneProps) {
   const [failed, setFailed] = useState(false);
-  const recording = usePlayer(player, (p) => p.state(cam.id).inRange);
+  const recording = usePlayer(player, (p) => p.recording(cam.id));
   const local = usePlayer(player, (p) => Math.floor(localAt(cam, p.T)));
   const attach = useCallback(
     (video: HTMLVideoElement | null) => player.attach(cam.id, video),
