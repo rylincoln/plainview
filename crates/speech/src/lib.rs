@@ -1,11 +1,12 @@
 //! Speech to words, by whisper.cpp. This is the only crate that links it.
 
 use std::ffi::c_void;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use plainview_core::transcript::{Heard, Segment, Transcriber, Word};
-use plainview_core::{Error, Result};
+use plainview_core::{Error, Result, SR};
 use whisper_rs::{
     DtwMode, DtwModelPreset, DtwParameters, FullParams, SamplingStrategy, WhisperContext,
     WhisperContextParameters,
@@ -14,6 +15,23 @@ use whisper_rs::{
 /// Languages written without spaces between words. For these every piece the
 /// model gives is taken as a word of its own.
 const UNSPACED: [&str; 6] = ["zh", "ja", "th", "lo", "my", "yue"];
+
+/// The model hears half a minute at a time, so that is the longest stretch
+/// it is given; a cut is looked for in the last third of it.
+const WINDOW_S: usize = 30;
+const CUT_WITHIN_S: usize = 10;
+/// Loudness is judged in steps of this many samples (a tenth of a second),
+/// and a cut is made where this many steps together are quietest.
+const STEP: usize = SR as usize / 10;
+const QUIET_STEPS: usize = 3;
+/// Less than this is filled out with silence before the model is given it.
+const SHORTEST: usize = SR as usize;
+/// A line said this many times running is doubted, and the confidence of
+/// each is brought down to [`DOUBTED`]; said faster than [`FASTEST`] words a
+/// second, which nobody can, only the first is kept.
+const REPEATS: usize = 3;
+const DOUBTED: f32 = 0.3;
+const FASTEST: f64 = 6.0;
 
 /// A whisper.cpp model, loaded and ready.
 pub struct Whisper {
@@ -129,75 +147,198 @@ impl Transcriber for Whisper {
         language: Option<&str>,
         cancel: &AtomicBool,
     ) -> Result<Heard> {
-        let audio: Vec<f32> = samples.iter().map(|&s| f32::from(s) / 32768.0).collect();
-        let mut params = FullParams::new(SamplingStrategy::BeamSearch {
-            beam_size: 5,
-            patience: -1.0,
-        });
-        params.set_n_threads(self.threads);
-        params.set_language(Some(language.unwrap_or("auto")));
-        params.set_token_timestamps(true);
-        params.set_print_special(false);
-        params.set_print_progress(false);
-        params.set_print_realtime(false);
-        params.set_print_timestamps(false);
-        // The bindings' own safe way of setting this hands the model a
-        // pointer of the wrong type, so the flag is passed directly.
-        // SAFETY: `should_stop` only reads an `AtomicBool` through the
-        // pointer, and `cancel` outlives the one call to `full` below, which
-        // is the only place the model can call it from.
-        unsafe {
-            params.set_abort_callback(Some(should_stop));
-            params.set_abort_callback_user_data(cancel as *const AtomicBool as *mut c_void);
-        }
-
+        let language = language.unwrap_or("en");
+        let spaced = !UNSPACED.contains(&language);
+        let (end_of_text, first_time) = (self.context.token_eot(), self.context.token_beg());
         let mut state = self
             .context
             .create_state()
             .map_err(|e| failed(e.to_string()))?;
-        let outcome = state.full(params, &audio);
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        outcome.map_err(|e| failed(e.to_string()))?;
+        let mut segments: Vec<Segment> = Vec::new();
+        // The model is given one stretch at a time, each on its own. Left to
+        // move through a long recording itself it feeds on its own earlier
+        // words, and through noise says one line over and over for minutes;
+        // and whisper.cpp stops the whole program when the model moves on by
+        // less than a sixth of a second with alignment on.
+        for window in windows(samples) {
+            let from_s = window.start as f64 / f64::from(SR);
+            let to_s = window.end as f64 / f64::from(SR);
+            let mut audio: Vec<f32> = samples[window]
+                .iter()
+                .map(|&s| f32::from(s) / 32768.0)
+                .collect();
+            if audio.len() < SHORTEST {
+                audio.resize(SHORTEST, 0.0);
+            }
+            let mut params = FullParams::new(SamplingStrategy::BeamSearch {
+                beam_size: 5,
+                patience: -1.0,
+            });
+            params.set_n_threads(self.threads);
+            params.set_language(Some(language));
+            params.set_token_timestamps(true);
+            params.set_no_context(true);
+            params.set_n_max_text_ctx(0);
+            params.set_single_segment(true);
+            params.set_print_special(false);
+            params.set_print_progress(false);
+            params.set_print_realtime(false);
+            params.set_print_timestamps(false);
+            // The bindings' own safe way of setting this hands the model a
+            // pointer of the wrong type, so the flag is passed directly.
+            // SAFETY: `should_stop` only reads an `AtomicBool` through the
+            // pointer, and `cancel` outlives the call to `full` below, which
+            // is the only place the model can call it from.
+            unsafe {
+                params.set_abort_callback(Some(should_stop));
+                params.set_abort_callback_user_data(cancel as *const AtomicBool as *mut c_void);
+            }
+            let outcome = state.full(params, &audio);
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            outcome.map_err(|e| failed(e.to_string()))?;
 
-        let language = match language {
-            Some(language) => language.to_string(),
-            None => whisper_rs::get_lang_str(state.full_lang_id_from_state())
-                .unwrap_or("en")
-                .to_string(),
-        };
-        let spaced = !UNSPACED.contains(&language.as_str());
-        let end_of_text = self.context.token_eot();
-        let mut segments = Vec::new();
-        for segment in state.as_iter() {
-            let mut pieces = Vec::new();
-            for i in 0..segment.n_tokens() {
-                let Some(token) = segment.get_token(i) else {
-                    continue;
-                };
-                // From the end-of-text token up, tokens are marks, not speech.
-                if token.token_id() >= end_of_text {
-                    continue;
+            let mut said = Vec::new();
+            for segment in state.as_iter() {
+                for i in 0..segment.n_tokens() {
+                    let Some(token) = segment.get_token(i) else {
+                        continue;
+                    };
+                    let id = token.token_id();
+                    if id >= first_time {
+                        // A time, counted in fiftieths of a second.
+                        said.push(Said::Mark(from_s + f64::from(id - first_time) * 0.02));
+                    } else if id < end_of_text {
+                        let data = token.token_data();
+                        said.push(Said::Piece(Piece {
+                            bytes: token.to_bytes().map(<[u8]>::to_vec).unwrap_or_default(),
+                            start_s: from_s + data.t0 as f64 / 100.0,
+                            end_s: from_s + data.t1 as f64 / 100.0,
+                            aligned_s: (data.t_dtw >= 0)
+                                .then(|| from_s + data.t_dtw as f64 / 100.0),
+                            p: data.p,
+                        }));
+                    }
                 }
-                let data = token.token_data();
-                pieces.push(Piece {
-                    bytes: token.to_bytes().map(<[u8]>::to_vec).unwrap_or_default(),
-                    start_s: data.t0 as f64 / 100.0,
-                    end_s: data.t1 as f64 / 100.0,
-                    aligned_s: (data.t_dtw >= 0).then(|| data.t_dtw as f64 / 100.0),
-                    p: data.p,
-                });
             }
-            let start_s = segment.start_timestamp() as f64 / 100.0;
-            let end_s = segment.end_timestamp() as f64 / 100.0;
-            let after_s = segments.last().map_or(0.0, |s: &Segment| s.end_s);
-            if let Some(segment) = segment_of(&pieces, (start_s, end_s), after_s, spaced) {
-                segments.push(segment);
+            let after_s = segments.last().map_or(0.0, |s| s.end_s);
+            segments.extend(lines_of(&said, (from_s, to_s), after_s, spaced));
+        }
+        Ok(Heard {
+            language: language.to_string(),
+            segments: without_loops(segments),
+        })
+    }
+}
+
+/// Cuts `samples` into the stretches the model is given, each at most
+/// [`WINDOW_S`] long and following on from the one before. A cut is made at
+/// the quietest moment of a stretch's last [`CUT_WITHIN_S`], so that it
+/// seldom falls inside a word.
+pub fn windows(samples: &[i16]) -> Vec<Range<usize>> {
+    let sr = SR as usize;
+    let levels: Vec<u64> = samples
+        .chunks(STEP)
+        .map(|c| c.iter().map(|&s| u64::from(s.unsigned_abs()).pow(2)).sum())
+        .collect();
+    let mut out = Vec::new();
+    let mut start = 0;
+    while samples.len() - start > WINDOW_S * sr {
+        // In whole steps from the start of the samples; never so late that
+        // the last stretch would be too short to be heard at all.
+        let first = (start + (WINDOW_S - CUT_WITHIN_S) * sr).div_ceil(STEP);
+        let last = (start + WINDOW_S * sr).min(samples.len() - SHORTEST) / STEP;
+        let quietest = (first..=last.saturating_sub(QUIET_STEPS).max(first))
+            .min_by_key(|&i| {
+                levels[i..(i + QUIET_STEPS).min(levels.len())]
+                    .iter()
+                    .sum::<u64>()
+            })
+            .unwrap_or(first);
+        let cut = ((quietest * 2 + QUIET_STEPS) * STEP / 2).min(start + WINDOW_S * sr);
+        out.push(start..cut);
+        start = cut;
+    }
+    if start < samples.len() {
+        out.push(start..samples.len());
+    }
+    out
+}
+
+/// Deals with the model's habit, through noise and silence, of giving one
+/// line many times over, as sure of itself as ever. Where a line comes
+/// [`REPEATS`] times or more running, faster than anyone could have said it,
+/// only the first is kept. People do repeat themselves, so slower runs are
+/// all kept; but every line of either kind is marked as doubtful.
+pub fn without_loops(lines: Vec<Segment>) -> Vec<Segment> {
+    let plain = |line: &Segment| -> String {
+        line.text
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let mut out: Vec<Segment> = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        let same = plain(&lines[i]);
+        let run = lines[i..].iter().take_while(|l| plain(l) == same).count();
+        if run < REPEATS {
+            out.extend_from_slice(&lines[i..i + run]);
+        } else {
+            let words: usize = lines[i..i + run].iter().map(|l| l.words.len()).sum();
+            let took = lines[i + run - 1].end_s - lines[i].start_s;
+            let kept = if words as f64 > FASTEST * took {
+                1
+            } else {
+                run
+            };
+            out.extend(lines[i..i + kept].iter().cloned().map(|mut line| {
+                line.confidence = line.confidence.min(DOUBTED);
+                line
+            }));
+        }
+        i += run;
+    }
+    out
+}
+
+/// What the model gives for a stretch of sound: text, and between the text
+/// the times at which it takes one line to end and the next to begin.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Said {
+    Piece(Piece),
+    Mark(f64),
+}
+
+/// The lines said in one stretch of sound, which ran over `window`: the
+/// model's pieces up to each of its marks are a line. `after_s` is where the
+/// line before these ended.
+pub fn lines_of(said: &[Said], window: (f64, f64), after_s: f64, spaced: bool) -> Vec<Segment> {
+    let mut lines: Vec<Segment> = Vec::new();
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut opened = window.0;
+    let mut close = |pieces: &mut Vec<Piece>, opened: f64, closed: f64| {
+        let after_s = lines.last().map_or(after_s, |s| s.end_s);
+        let opened = opened.clamp(window.0, window.1);
+        let bounds = (opened, closed.clamp(opened, window.1));
+        lines.extend(segment_of(pieces, bounds, after_s, spaced));
+        pieces.clear();
+    };
+    for item in said {
+        match item {
+            Said::Piece(piece) => pieces.push(piece.clone()),
+            Said::Mark(at) => {
+                if !pieces.is_empty() {
+                    close(&mut pieces, opened, *at);
+                }
+                opened = *at;
             }
         }
-        Ok(Heard { language, segments })
     }
+    close(&mut pieces, opened, window.1);
+    lines
 }
 
 /// One piece of text from the model, usually part of a word.
@@ -307,6 +448,10 @@ pub fn segment_of(
             end_s,
             p: word.p_sum / word.count as f32,
         });
+    }
+    // Dots, dashes and the like alone are the model marking time.
+    if !text.chars().any(char::is_alphanumeric) {
+        return None;
     }
     let (first, last) = (out.first()?, out.last()?);
     let (start_s, end_s) = if aligned {
@@ -434,7 +579,113 @@ mod tests {
     }
 
     #[test]
+    fn the_models_marks_divide_what_it_said_into_lines() {
+        let said = [
+            Said::Mark(60.0),
+            Said::Piece(piece(" Good", 60.2, 60.5, 0.9)),
+            Said::Piece(piece(" evening.", 60.5, 61.0, 0.9)),
+            Said::Mark(61.4),
+            Said::Mark(63.0),
+            Said::Piece(piece(" Hands", 63.1, 63.5, 0.9)),
+            Said::Mark(99.0),
+            Said::Piece(piece(" up", 63.5, 63.8, 0.9)),
+        ];
+        let lines = lines_of(&said, (60.0, 85.0), 58.0, true);
+        let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, ["Good evening.", "Hands", "up"]);
+        assert_eq!((lines[0].start_s, lines[0].end_s), (60.0, 61.4));
+        // A mark past the end of what was heard is brought back inside it.
+        assert_eq!((lines[1].start_s, lines[1].end_s), (63.0, 85.0));
+        assert_eq!((lines[2].start_s, lines[2].end_s), (85.0, 85.0));
+        assert!(lines_of(&[Said::Mark(1.0), Said::Mark(2.0)], (0.0, 30.0), 0.0, true).is_empty());
+    }
+
+    #[test]
+    fn sound_is_cut_into_stretches_the_model_can_take_at_quiet_moments() {
+        let sr = SR as usize;
+        let second = |n: usize| n * sr;
+        // Loud throughout, but for a quiet half second at 24 s and at 51 s.
+        let mut samples = vec![3000_i16; second(70)];
+        samples[second(24)..second(24) + sr / 2].fill(0);
+        samples[second(51)..second(51) + sr / 2].fill(0);
+        let cut = windows(&samples);
+        assert_eq!(cut.len(), 3);
+        assert_eq!((cut[0].start, cut[2].end), (0, samples.len()));
+        for pair in cut.windows(2) {
+            assert_eq!(pair[0].end, pair[1].start);
+        }
+        for (window, quiet) in cut.iter().zip([24, 51]) {
+            assert!(window.len() <= second(WINDOW_S));
+            assert!((second(quiet)..=second(quiet) + sr / 2).contains(&window.end));
+        }
+
+        // Short sound is one stretch, and none is none.
+        for len in [second(30), 100] {
+            let cut = windows(&samples[..len]);
+            assert_eq!((cut.len(), cut.first()), (1, Some(&(0..len))));
+        }
+        assert!(windows(&[]).is_empty());
+
+        // With no quiet anywhere every stretch still fits, and the last is
+        // long enough to be heard.
+        let loud = vec![3000_i16; second(60) + sr / 4];
+        let cut = windows(&loud);
+        assert!(cut.iter().all(|w| w.len() <= second(WINDOW_S)));
+        assert!(cut.last().unwrap().len() >= SHORTEST);
+        assert_eq!(cut.last().unwrap().end, loud.len());
+    }
+
+    #[test]
+    fn a_line_given_over_and_over_is_doubted_and_dropped_if_too_fast_to_be_speech() {
+        let line = |text: &str, start_s: f64, end_s: f64| {
+            let pieces: Vec<Piece> = text
+                .split(' ')
+                .map(|w| piece(&format!(" {w}"), start_s, end_s, 0.9))
+                .collect();
+            segment_of(&pieces, (start_s, end_s), 0.0, true).unwrap()
+        };
+        let lines = vec![
+            line("Pull over.", 1.0, 2.0),
+            line("Pull over!", 3.0, 4.0),
+            // Twice is nothing out of the ordinary.
+            line("Where are you headed tonight?", 5.0, 7.0),
+            // Twenty words in two seconds were never said.
+            line("I am going to need you to", 8.0, 8.4),
+            line("I am going to need you to", 8.4, 8.8),
+            line("i am going to need you to.", 8.8, 9.2),
+            line("I am going to need you to", 9.2, 10.0),
+            // Three times in twelve seconds may well have been.
+            line("Hands up.", 20.0, 21.0),
+            line("Hands up.", 25.0, 26.0),
+            line("Hands up!", 31.0, 32.0),
+            line("Okay.", 40.0, 40.5),
+        ];
+        let kept = without_loops(lines);
+        let texts: Vec<&str> = kept.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Pull over.",
+                "Pull over!",
+                "Where are you headed tonight?",
+                "I am going to need you to",
+                "Hands up.",
+                "Hands up.",
+                "Hands up!",
+                "Okay."
+            ]
+        );
+        let doubted: Vec<bool> = kept.iter().map(|l| l.confidence <= DOUBTED).collect();
+        assert_eq!(
+            doubted,
+            [false, false, false, true, true, true, true, false]
+        );
+        assert!(without_loops(Vec::new()).is_empty());
+    }
+
+    #[test]
     fn silence_is_no_segment() {
+        assert!(segment_of(&[piece(" ...", 0.0, 1.0, 0.5)], (0.0, 1.0), 0.0, true).is_none());
         assert!(segment_of(&[], (0.0, 1.0), 0.0, true).is_none());
         assert!(segment_of(&[piece("  ", 0.0, 1.0, 0.5)], (0.0, 1.0), 0.0, true).is_none());
     }
