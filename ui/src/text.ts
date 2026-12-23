@@ -153,3 +153,8 @@ export const text = {
   },
   videoFiles: "Video files",
 };
+
+/** A failure as text to show. */
+export function errorText(e: unknown): string {
+  return typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
+}

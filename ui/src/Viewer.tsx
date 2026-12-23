@@ -1,10 +1,10 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type CaseView, errorText, fileUrl } from "./api";
+import { type CaseView, fileUrl, type WallClock } from "./api";
 import { camerasOf, firstToHear, TRACK_COLORS, videoExtensions } from "./cameras";
 import { Player } from "./player";
-import { text } from "./text";
-import { knownPicture } from "./picture";
+import { errorText, text } from "./text";
+import type { CaseStore } from "./caseStore";
 import {
   type Camera,
   clockAt,
@@ -21,15 +21,11 @@ const SPEEDS = [0.5, 1, 1.5, 2, 3];
 
 interface Props {
   view: CaseView;
-  onView: (view: CaseView) => void;
-  onError: (message: string) => void;
+  /** The open case; every change to it is asked of this. */
+  store: CaseStore;
   onBack: () => void;
   onAddVideos: () => void;
   onRemove: (id: string) => void;
-  /** Places a video by hand, in seconds after the first video's start; null undoes it. */
-  onPlace: (id: string, offsetS: number | null) => void;
-  /** Makes a playback copy of each given video, no taller than `maxHeight` lines. */
-  onCopies: (ids: string[], maxHeight: number | null) => void;
 }
 
 /** Lines of picture in a smaller playback copy. */
@@ -41,7 +37,7 @@ const JUDGED_FRAMES = 600;
 /** Out of step for more than this share of them is trouble. */
 const TROUBLE_SHARE = 0.3;
 
-export function Viewer({ view, onView, onError, onBack, onAddVideos, onRemove, onPlace, onCopies }: Props) {
+export function Viewer({ view, store, onBack, onAddVideos, onRemove }: Props) {
   const cams = useMemo(() => camerasOf(view), [view]);
   const camsKey = JSON.stringify(cams);
   const lastT = useRef(0);
@@ -112,9 +108,9 @@ export function Viewer({ view, onView, onError, onBack, onAddVideos, onRemove, o
   const find = async (id: string) => {
     try {
       const path = await open({ filters: [{ name: text.videoFiles, extensions: [...videoExtensions] }] });
-      if (typeof path === "string") onView(await api.relocateVideo(id, path));
+      if (typeof path === "string") await store.relocate(id, path);
     } catch (e) {
-      onError(errorText(e));
+      store.report(errorText(e));
     }
   };
 
@@ -175,11 +171,8 @@ export function Viewer({ view, onView, onError, onBack, onAddVideos, onRemove, o
                 cam={cam}
                 player={player}
                 file={view.files[cam.id]}
-                noPicture={
-                  !view.files[cam.id]?.uses_copy &&
-                  knownPicture(view.case.sources.find((s) => s.id === cam.id)?.sha256 ?? "") === false
-                }
-                onCopy={() => onCopies([cam.id], null)}
+                noPicture={store.picture(cam.id) === "none"}
+                onCopy={() => void store.makeCopies([cam.id], null)}
                 listening={cam.id === listenId}
                 big={cam.id === big}
                 onBig={() => setBig(big === cam.id ? null : cam.id)}
@@ -200,7 +193,7 @@ export function Viewer({ view, onView, onError, onBack, onAddVideos, onRemove, o
               <button
                 onClick={() => {
                   setToldOnce(true);
-                  onCopies(cams.map((c) => c.id), SMALL_HEIGHT);
+                  void store.makeCopies(cams.map((c) => c.id), SMALL_HEIGHT);
                 }}
               >
                 {text.smooth.smaller}
@@ -228,7 +221,7 @@ export function Viewer({ view, onView, onError, onBack, onAddVideos, onRemove, o
               cam={cams.find((c) => c.id === placing)!}
               player={player}
               onDone={() => setPlacing(null)}
-              onPlace={onPlace}
+              onPlace={(id, offsetS) => void store.place(id, offsetS)}
             />
           ) : (
             cams.map((cam) => (
@@ -241,12 +234,12 @@ export function Viewer({ view, onView, onError, onBack, onAddVideos, onRemove, o
                 onStill={(on) => setStills(on ? [...stills, cam.id] : stills.filter((id) => id !== cam.id))}
                 onRemove={() => onRemove(cam.id)}
                 onPlace={() => setPlacing(cam.id)}
-                onCopy={(maxHeight) => onCopies([cam.id], maxHeight)}
-                onOriginal={() => api.dropPlaybackCopy(cam.id).then(onView, (e) => onError(errorText(e)))}
+                onCopy={(maxHeight) => void store.makeCopies([cam.id], maxHeight)}
+                onOriginal={() => void store.dropCopy(cam.id)}
               />
             ))
           )}
-          {!placing && <ClockPanel view={view} cams={cams} player={player} onView={onView} onError={onError} />}
+          {!placing && <ClockPanel view={view} cams={cams} player={player} store={store} />}
         </div>
       </div>
     </>
@@ -506,29 +499,21 @@ interface ClockProps {
   view: CaseView;
   cams: Camera[];
   player: Player;
-  onView: (view: CaseView) => void;
-  onError: (message: string) => void;
+  store: CaseStore;
 }
 
 /** Ties the timeline to the date and time burned into one of the videos. */
-function ClockPanel({ view, cams, player, onView, onError }: ClockProps) {
+function ClockPanel({ view, cams, player, store }: ClockProps) {
   const [open, setOpen] = useState(false);
   const [cameraId, setCameraId] = useState(player.listenId ?? cams[0]?.id ?? "");
   const [date, setDate] = useState("");
   const [time, setTime] = useState("");
   const reading = view.case.wall_clock;
   const from = reading && cams.find((c) => c.id === reading.source_id);
-  const save = (next: Parameters<typeof api.setWallClock>[0]) =>
-    api.setWallClock(next).then(
-      (v) => {
-        onView(v);
-        setOpen(false);
-      },
-      (e) => onError(errorText(e)),
-    );
+  const save = (next: WallClock | null) => store.setClock(next).then((saved) => void (saved && setOpen(false)));
   const use = () => {
     const cam = cams.find((c) => c.id === cameraId);
-    if (!cam || !inRange(cam, player.T)) return onError(text.clock.notRecording);
+    if (!cam || !inRange(cam, player.T)) return store.report(text.clock.notRecording);
     player.setPlaying(false);
     const at = `${date}T${time.length === 5 ? `${time}:00` : time}`;
     void save({ source_id: cam.id, local_s: localAt(cam, player.T), at });

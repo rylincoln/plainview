@@ -1,8 +1,9 @@
-import type { CaseView, ImportEvent, Stage } from "./api";
+import type { CaseView, Stage } from "./api";
+import type { Progress } from "./caseStore";
 import { text } from "./text";
 import { signedSeconds } from "./timeline";
 
-export type Progress = Extract<ImportEvent, { kind: "progress" }>;
+
 
 interface Props {
   view: CaseView;

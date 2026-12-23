@@ -125,10 +125,7 @@ export function fileUrl(path: string): string {
   return convertFileSrc(path);
 }
 
-/** A command's failure as text to show. */
-export function errorText(e: unknown): string {
-  return typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
-}
+export { errorText } from "./text";
 
 export function onCopyProgress(handler: (p: { id: string; done: number }) => void): Promise<UnlistenFn> {
   return listen<{ id: string; done: number }>("copy", (e) => handler(e.payload));
