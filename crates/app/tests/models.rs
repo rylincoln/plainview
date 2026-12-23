@@ -213,18 +213,20 @@ fn the_models_offered_are_listed_with_whether_they_are_here() {
     }
 }
 
-/// Fetches the small model for real, into the folder named by
-/// `PLAINVIEW_MODEL_DIR` (an app data folder). Off by default: it uses the
-/// network and brings down about 190 MB. Run it with
+/// Fetches a model for real, into the folder named by `PLAINVIEW_MODEL_DIR`
+/// (an app data folder): the small one, or the one named by
+/// `PLAINVIEW_MODEL_ID`. Off by default: it uses the network and brings down
+/// 190 MB or more. Run it with
 /// `PLAINVIEW_MODEL_DIR=<dir> cargo test -p plainview-app --test models -- --ignored`.
 #[test]
 #[ignore]
-fn the_fast_model_can_really_be_fetched() {
+fn a_model_can_really_be_fetched() {
     let dir = PathBuf::from(std::env::var("PLAINVIEW_MODEL_DIR").expect("PLAINVIEW_MODEL_DIR"));
-    let model = Model::find("fast").unwrap();
+    let id = std::env::var("PLAINVIEW_MODEL_ID").unwrap_or("fast".to_string());
+    let model = Model::find(&id).unwrap();
     let mut last = 0;
     plainview_app::models::download(model, &dir, &mut |n| last = n, &AtomicBool::new(false))
         .unwrap();
-    assert!(list(&dir).iter().any(|v| v.id == "fast" && v.present));
+    assert!(list(&dir).iter().any(|v| v.id == id && v.present));
     assert!(last == 0 || last == model.size_bytes);
 }
