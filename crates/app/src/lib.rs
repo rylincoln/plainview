@@ -2,6 +2,7 @@
 //! is done by the core library.
 
 mod commands;
+pub mod models;
 pub mod session;
 pub mod store;
 

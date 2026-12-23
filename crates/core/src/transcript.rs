@@ -8,6 +8,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -79,12 +80,13 @@ pub trait Transcriber {
 
     /// Transcribes `samples`, mono at [`SR`]. With no `language` it works out
     /// which is spoken. It should give up with [`Error::Cancelled`] soon after
-    /// `cancel` is set.
+    /// `cancel` is set; the flag is shared so that a model can watch it from
+    /// its own threads.
     fn hear(
         &mut self,
         samples: &[i16],
         language: Option<&str>,
-        cancel: &AtomicBool,
+        cancel: &Arc<AtomicBool>,
     ) -> Result<Heard>;
 }
 
@@ -247,7 +249,7 @@ pub fn hear(
     case_dir: &Path,
     job: &Job,
     transcriber: &mut dyn Transcriber,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
 ) -> Result<Heard> {
     let path = Case::audio_path(case_dir, &job.source_id);
     let samples = wav::read_range(&path, job.start, job.len)?;
@@ -318,7 +320,7 @@ pub fn transcribe_until(
     case_dir: &Path,
     transcriber: &mut dyn Transcriber,
     progress: &mut dyn FnMut(&[TrackProgress]),
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
 ) -> Result<()> {
     let model = transcriber.model().to_string();
     loop {
