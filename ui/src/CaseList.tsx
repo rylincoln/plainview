@@ -14,6 +14,10 @@ const pickFolder = async () => {
   return typeof dir === "string" ? dir : null;
 };
 
+/** What asking about a new version answered: asked once each time the app
+ * runs, not each time this list is shown. */
+let asked: Promise<Update | null> | null = null;
+
 export function CaseList({ onOpen, onError, onSelfTest }: Props) {
   const [recent, setRecent] = useState<Recent[]>([]);
   const [creating, setCreating] = useState(false);
@@ -27,7 +31,10 @@ export function CaseList({ onOpen, onError, onSelfTest }: Props) {
   }, [onError]);
 
   // A check that fails says nothing: being offline is not worth a message.
-  const look = () => api.checkUpdate().then(setUpdate, () => {});
+  const look = () => {
+    asked ??= api.checkUpdate().catch(() => null);
+    return asked.then(setUpdate);
+  };
   useEffect(() => {
     api.settings().then(
       (settings) => {
