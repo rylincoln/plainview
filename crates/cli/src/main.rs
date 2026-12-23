@@ -9,6 +9,8 @@ use plainview_core::case::{Case, SourceFile};
 use plainview_core::media::Tools;
 use plainview_core::pipeline::{import_and_sync, Progress, Stage};
 use plainview_core::sync::{Placement, SyncResult};
+use plainview_core::transcript::{progress_of, transcribe_until, Transcript};
+use plainview_speech::Whisper;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -45,6 +47,20 @@ enum Command {
         #[arg(long, value_name = "SECONDS", default_value_t = 0.05)]
         tolerance: f64,
     },
+    /// Transcribe every audio track of a synced case, carrying on from
+    /// whatever an earlier run finished. Ctrl-C loses at most the piece
+    /// under way.
+    Transcribe {
+        /// Case folder.
+        #[arg(long, value_name = "DIR")]
+        case: PathBuf,
+        /// A whisper.cpp model file.
+        #[arg(long, value_name = "FILE")]
+        model: PathBuf,
+        /// Print each track's text when done.
+        #[arg(long)]
+        print: bool,
+    },
 }
 
 /// One camera of the reference file.
@@ -65,11 +81,57 @@ fn main() -> ExitCode {
             reference,
             tolerance,
         } => compare(&case, &reference, tolerance),
+        Command::Transcribe { case, model, print } => transcribe(&case, &model, print),
     };
     outcome.unwrap_or_else(|message| {
         eprintln!("error: {message}");
         ExitCode::FAILURE
     })
+}
+
+fn transcribe(case_dir: &Path, model: &Path, print: bool) -> Result<ExitCode, String> {
+    let text = |e: plainview_core::Error| e.to_string();
+    if progress_of(case_dir).map_err(text)?.is_empty() {
+        return Err("the case has no synced audio to transcribe".to_string());
+    }
+    let mut whisper = Whisper::load(model).map_err(text)?;
+    let started = std::time::Instant::now();
+    let mut report = |tracks: &[plainview_core::transcript::TrackProgress]| {
+        let (done, total) = tracks
+            .iter()
+            .fold((0.0, 0.0), |(d, t), p| (d + p.done_s, t + p.total_s));
+        eprintln!(
+            "{:.0} of {:.0} minutes of audio, after {:.0} s",
+            done / 60.0,
+            total / 60.0,
+            started.elapsed().as_secs_f64()
+        );
+    };
+    let never = std::sync::atomic::AtomicBool::new(false);
+    transcribe_until(case_dir, &mut whisper, &mut report, &never).map_err(text)?;
+
+    for track in progress_of(case_dir).map_err(text)? {
+        let Some(t) = Transcript::open(case_dir, &track.source_id).map_err(text)? else {
+            continue;
+        };
+        let words: usize = t.segments.iter().map(|s| s.words.len()).sum();
+        println!(
+            "{}: {} lines, {words} words, language {}, model {}",
+            t.source_id,
+            t.segments.len(),
+            t.language,
+            t.model
+        );
+        if print {
+            for s in &t.segments {
+                println!(
+                    "  [{:8.2} {:8.2}] {:.2} {}",
+                    s.start_s, s.end_s, s.confidence, s.text
+                );
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn sync(

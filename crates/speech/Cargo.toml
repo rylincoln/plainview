@@ -9,5 +9,8 @@ license = "Apache-2.0"
 plainview-core = { path = "../core" }
 whisper-rs = "0.16.0"
 
+[dev-dependencies]
+tempfile = "3.27.0"
+
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 whisper-rs = { version = "0.16.0", features = ["metal"] }

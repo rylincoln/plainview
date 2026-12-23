@@ -2,7 +2,6 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 
 use common::{make_media, noise, AudioKind, MediaSpec};
 use plainview_core::case::Case;
@@ -43,7 +42,7 @@ impl Transcriber for Counter {
         &mut self,
         samples: &[i16],
         language: Option<&str>,
-        cancel: &Arc<AtomicBool>,
+        cancel: &AtomicBool,
     ) -> plainview_core::Result<Heard> {
         if self.stop_at == Some(self.asked.len()) || cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
@@ -113,7 +112,7 @@ impl Setup {
 }
 
 fn run(dir: &Path, counter: &mut Counter) -> plainview_core::Result<()> {
-    transcribe_until(dir, counter, &mut |_| {}, &Arc::new(AtomicBool::new(false)))
+    transcribe_until(dir, counter, &mut |_| {}, &AtomicBool::new(false))
 }
 
 #[test]
@@ -138,7 +137,7 @@ fn a_short_recording_is_one_piece_with_times_kept_inside_it() {
         &dir,
         &mut counter,
         &mut |p| seen.push(p.to_vec()),
-        &Arc::new(AtomicBool::new(false)),
+        &AtomicBool::new(false),
     )
     .unwrap();
 
@@ -231,7 +230,7 @@ fn a_piece_is_not_kept_once_its_source_has_gone() {
 
     let job = next_job(&dir, "fake-1").unwrap().unwrap();
     assert_eq!(job.source_id, "a");
-    let heard = hear(&dir, &job, &mut counter, &Arc::new(AtomicBool::new(false))).unwrap();
+    let heard = hear(&dir, &job, &mut counter, &AtomicBool::new(false)).unwrap();
     forget_source(&dir, "a").unwrap();
     assert!(!keep(&dir, &job, heard, "fake-1").unwrap());
     assert!(Transcript::open(&dir, "a").unwrap().is_none());

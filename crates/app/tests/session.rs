@@ -12,7 +12,6 @@ use plainview_app::store::Store;
 use plainview_core::transcript::{Heard, Segment, Transcriber, Word};
 use plainview_core::wav;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use tempfile::{tempdir, TempDir};
 
 struct Setup {
@@ -357,7 +356,7 @@ impl Transcriber for OneWord {
         &mut self,
         samples: &[i16],
         language: Option<&str>,
-        cancel: &Arc<AtomicBool>,
+        cancel: &AtomicBool,
     ) -> plainview_core::Result<Heard> {
         if let Some(go) = &self.go {
             let _ = go.recv_timeout(Duration::from_secs(60));

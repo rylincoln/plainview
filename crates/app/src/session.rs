@@ -481,7 +481,7 @@ impl Session {
         &self,
         dir: &Path,
         model: &mut dyn Transcriber,
-        cancel: &Arc<AtomicBool>,
+        cancel: &AtomicBool,
         emit: &dyn Fn(SpeechEvent),
     ) -> plainview_core::Result<()> {
         let name = model.model().to_string();
