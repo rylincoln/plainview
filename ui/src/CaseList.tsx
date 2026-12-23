@@ -76,7 +76,14 @@ export function CaseList({ onOpen, onError, onSelfTest }: Props) {
         <div className="card">
           <div className="row">
             <strong className="grow">{text.updates.available(update.version)}</strong>
-            <button onClick={() => setUpdate(null)}>{text.updates.dismiss}</button>
+            <button
+              onClick={() => {
+                asked = Promise.resolve(null);
+                setUpdate(null);
+              }}
+            >
+              {text.updates.dismiss}
+            </button>
           </div>
           <div className="note path selectable">{update.url}</div>
         </div>
