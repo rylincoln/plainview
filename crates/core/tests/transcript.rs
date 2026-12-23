@@ -280,16 +280,17 @@ fn unfinished_work_is_begun_again_for_another_model_or_language() {
 #[test]
 fn a_piece_is_not_kept_once_its_source_has_gone() {
     let setup = Setup::new(&noise(20));
-    setup.add("b.mp4", &noise(21));
+    // Other audio, so that it is a track of its own.
+    let other: Vec<i16> = noise(21).into_iter().rev().collect();
+    setup.add("b.mp4", &other);
     let dir = setup.dir();
     let mut counter = Counter::new("fake-1");
 
     let job = next_job(&dir, "fake-1").unwrap().unwrap();
-    assert_eq!(job.source_id, "a");
     let heard = hear(&dir, &job, &mut counter, &AtomicBool::new(false)).unwrap();
-    forget_source(&dir, "a").unwrap();
+    forget_source(&dir, &job.source_id).unwrap();
     assert!(!keep(&dir, &job, heard, "fake-1").unwrap());
-    assert!(Transcript::open(&dir, "a").unwrap().is_none());
+    assert!(Transcript::open(&dir, &job.source_id).unwrap().is_none());
 }
 
 #[test]
