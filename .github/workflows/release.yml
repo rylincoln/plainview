@@ -106,7 +106,11 @@ jobs:
             if [ -n "$value" ]; then echo "$name=$value" >> "$GITHUB_ENV"; fi
           done
       - name: Build the installers
-        run: pnpm tauri build --config crates/app/tauri.release.conf.json --bundles ${{ matrix.bundles }}
+        env:
+          # The AppImage tool's own strip cannot read libraries made by newer
+          # compilers, and fails on them.
+          NO_STRIP: "true"
+        run: pnpm tauri build --verbose --config crates/app/tauri.release.conf.json --bundles ${{ matrix.bundles }}
 
       - name: Check the installed app (Linux)
         if: runner.os == 'Linux'
