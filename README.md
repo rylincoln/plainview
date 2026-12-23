@@ -1,7 +1,8 @@
 # Plainview
 
 Puts video recordings of the same event from several cameras on one shared
-timeline, plays them in step, and transcribes what is said.
+timeline, plays them in step, and transcribes what is said. You can correct
+the transcript and say who spoke each line.
 
 Status: early development.
 
@@ -50,6 +51,12 @@ transcript is sent anywhere.
 A transcript is made by a machine and has mistakes in it, more so with wind,
 radios and people talking over each other. Lines the model was unsure of are
 marked. Check anything that matters against the recording itself.
+
+You can correct any line, name the people heard and label lines with them,
+split a line where a second person starts talking, and join a line to the
+next. Pick a line in the transcript to see these. What the model heard is
+kept underneath: a corrected line is marked as corrected, shows the model's
+words when picked, and can be put back.
 
 ### Checking playback on your computer
 

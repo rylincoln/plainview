@@ -128,3 +128,25 @@ Each has a test in the task named.
 - Labels are per track; the same speech on another track is labelled separately (spec).
 - A set-aside file is kept but the app offers no way to bring it back.
 - No undo beyond Put back, and split and join being each other's reverse.
+
+## Amendments made during execution
+
+These override the text above.
+
+- **`Line` carries `words`**, the words of the text as shown, so that the window offers exactly the places `split` accepts.
+- **A joined line takes the second line's speaker when the first has none**, so that joining never drops a label.
+- **Work is set aside when its transcript is begun again**, in `transcript::keep`, and when it is forgotten. A reviewed file found to be on top of another transcript is passed over when read and set aside at the next edit: reading never renames anything, because reading does not hold the claim.
+- **An edit waits up to a second for transcription to finish saving a piece** before it reports that the case is busy. An import still refuses it at once.
+- **The case file counts the speakers ever added** (`speakers_made`), which is what keeps an id from being given out twice.
+- **"Transcribe again" is a button in the panel** for a finished track. Stage 3 had the command and its wording but nothing to press.
+- **The session keeps no `transcript` command**: the window reads lines only.
+
+### Checked
+
+- macOS: `cargo test --workspace`, clippy and the front end's typecheck, tests and build.
+- Linux and Windows: the same in CI.
+
+### Not yet checked
+
+- Nothing of this stage has been looked at on screen: picking lines, the correction box, the word buttons for a split, the speakers dialog.
+- The moment an edit meets transcription saving a piece is covered only by the claim and by a test of an edit on a growing transcript, not by a test that makes the two collide.

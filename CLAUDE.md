@@ -4,11 +4,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Plainview will be a local desktop app (Tauri 2, Rust core, React front end) for reviewing police recordings of one encounter from several cameras: synced playback, transcripts, flags, exports. Stage 1 of 6 is done: a Rust core library that fingerprints videos, decodes their audio and places every camera on one shared timeline, plus a command-line harness for acceptance checks. Stage 2 (app shell and synced viewer) is built but not yet checked by hand; see "Not yet checked" in its plan. Stage 3 (transcription) is built on top of it; transcript editing, flags and exports are stages 4 and 5.
+Plainview will be a local desktop app (Tauri 2, Rust core, React front end) for reviewing police recordings of one encounter from several cameras: synced playback, transcripts, flags, exports. Stage 1 of 6 is done: a Rust core library that fingerprints videos, decodes their audio and places every camera on one shared timeline, plus a command-line harness for acceptance checks. Stage 2 (app shell and synced viewer) is built but not yet checked by hand; see "Not yet checked" in its plan. Stage 3 (transcription) and stage 4 (correcting transcripts and labelling speakers) are built on top of it; flags and exports are stage 5.
 
 - Spec for the whole app: `docs/superpowers/specs/2026-12-22-footage-review-desktop-app-design.md`. Read it before adding a stage or making a product decision; its anti-goals and "order of work" bind later stages.
 - Plan for stage 2: `docs/superpowers/plans/2026-12-22-plainview-app-shell-viewer.md`.
 - Plan for stage 3: `docs/superpowers/plans/2026-12-22-plainview-transcription.md`.
+- Plan for stage 4: `docs/superpowers/plans/2026-12-23-plainview-transcript-editing.md`.
 - Plan for the core: `docs/superpowers/plans/2026-12-22-plainview-core-sync.md`. Read it before changing sync, track grouping, decode or case storage.
 - In every plan the section "Amendments made during execution" overrides the text above it and lists known limits.
 
@@ -57,6 +58,8 @@ Cargo workspace of four crates: `plainview-core` (library, no UI dependency), `p
 `transcript` holds what a machine transcript is and how one is made: `transcripts/machine/<source-id>.json` in the case folder, one per audio track, with word times in that source's own seconds. It is not under `derived/`, because later stages point into it and it is slow to remake. A track is transcribed in pieces of about five minutes, cut at the quietest moment nearby, and each piece is saved when done; `next_job` → `hear` → `keep` is one piece, and `transcribe_until` loops them. The model is behind the `Transcriber` trait: `plainview-speech` is the real adapter, and tests use scripted fakes, so no test needs a model.
 
 Word times come from whisper.cpp's DTW alignment, not its ordinary token times, which run seconds early after a pause (`segment_of` in `crates/speech/src/lib.rs` has the rule). Two tests are off by default because they need a model or the network; their headers say how to run them (`crates/speech/tests/real.rs`, the last test in `crates/app/tests/models.rs`).
+
+`review` holds the reviewer's version on top of that, in `transcripts/reviewed/<source-id>.json`: only the lines the reviewer has corrected, labelled, split or joined, each naming the machine words it is made of by their count across the whole transcript. The machine's file is never written by it. `review::lines` is the one place that turns the two files into the lines a person sees, and the window shows nothing else; exports must use it too. Every edit goes through `review::change`, which checks the result as strictly as a file read from disk. Reviewer's work is never deleted by the app: when the machine transcript under it goes or is begun again, `review::forget` and `keep` rename it to `<id>.<time>.set-aside.json`. Speakers are in `case.json`; their ids are never given out twice.
 
 ### App
 

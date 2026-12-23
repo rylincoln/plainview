@@ -58,6 +58,7 @@ export interface Case {
   wall_clock?: WallClock;
   /** The language spoken, when the reviewer has said which. */
   language?: string;
+  speakers?: Speaker[];
 }
 
 export interface FileView {
@@ -87,31 +88,31 @@ export interface Settings {
   model: string | null;
 }
 
-/** One word and when it was said, in seconds into its video's own file. */
-export interface Word {
-  text: string;
-  start_s: number;
-  end_s: number;
-  /** How sure the model was, from 0 to 1. */
-  p: number;
+/** Someone heard in the recordings, as the reviewer names them. */
+export interface Speaker {
+  id: string;
+  name: string;
 }
 
-export interface Segment {
+/** A line of a transcript as the reviewer has it. */
+export interface Line {
+  /** The machine's words it is made of; `first` names the line. */
+  first: number;
+  end: number;
+  /** Seconds into its video's own file. */
   start_s: number;
   end_s: number;
   text: string;
-  confidence: number;
-  words: Word[];
-}
-
-/** What the model heard on one video's audio, as far as it has come. */
-export interface Transcript {
-  source_id: string;
-  model: string;
-  language: string;
-  done_samples: number;
-  complete: boolean;
-  segments: Segment[];
+  /** The words of `text`: where the line can be split. */
+  words: string[];
+  /** What the machine heard. */
+  machine_text: string;
+  /** Whether `text` is the reviewer's. */
+  edited: boolean;
+  /** A speaker's id. */
+  speaker: string | null;
+  /** Whether the model was unsure of it and nobody has corrected it. */
+  low: boolean;
 }
 
 /** How far one audio track's transcript has come. */
@@ -172,7 +173,15 @@ export const api = {
   startTranscription: (model: string) => invoke<void>("start_transcription", { model }),
   stopTranscription: () => invoke<void>("stop_transcription"),
   transcription: () => invoke<SpeechView>("transcription"),
-  transcript: (id: string) => invoke<Transcript | null>("transcript", { id }),
+  lines: (id: string) => invoke<Line[]>("lines", { id }),
+  editLine: (id: string, first: number, text: string | null) => invoke<Line[]>("edit_line", { id, first, text }),
+  labelLines: (id: string, firsts: number[], speaker: string | null) =>
+    invoke<Line[]>("label_lines", { id, firsts, speaker }),
+  splitLine: (id: string, first: number, before: number) => invoke<Line[]>("split_line", { id, first, before }),
+  mergeLine: (id: string, first: number) => invoke<Line[]>("merge_line", { id, first }),
+  addSpeaker: (name: string) => invoke<CaseView>("add_speaker", { name }),
+  renameSpeaker: (id: string, name: string) => invoke<CaseView>("rename_speaker", { id, name }),
+  removeSpeaker: (id: string) => invoke<CaseView>("remove_speaker", { id }),
   dropTranscript: (id: string) => invoke<SpeechView>("drop_transcript", { id }),
   models: () => invoke<ModelView[]>("models"),
   downloadModel: (id: string) => invoke<ModelView[]>("download_model", { id }),

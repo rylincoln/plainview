@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CaseView, ImportEvent, ModelView, SourceFile, SpeechEvent, SpeechView, Transcript } from "./api";
+import type { CaseView, ImportEvent, Line, ModelView, SourceFile, SpeechEvent, SpeechView } from "./api";
 import { type Backend, CaseStore, type Probe } from "./caseStore";
 
 function source(id: string): SourceFile {
@@ -63,7 +63,9 @@ class Fake implements Backend {
   copies = new Map<string, Promise<CaseView>>();
   inView = deferred<void>();
   speech: SpeechView = { running: false, tracks: [] };
-  made = new Map<string, Transcript>();
+  made = new Map<string, Line[]>();
+  /** What the next change to a transcript answers with, when the test decides. */
+  review: Promise<Line[]> | null = null;
   chosen: string | null = null;
   offered: ModelView[] = [];
   clock = 0;
@@ -107,7 +109,19 @@ class Fake implements Backend {
   note = (line: string) => void this.notes.push(line);
   setLanguage = (language: string | null) => this.answer(`language ${language}`);
   transcription = async () => this.speech;
-  transcript = async (id: string) => this.made.get(id) ?? null;
+  lines = async (id: string) => this.made.get(id) ?? [];
+  private reviewed(call: string, id: string): Promise<Line[]> {
+    this.calls.push(call);
+    return this.review ?? Promise.resolve(this.made.get(id) ?? []);
+  }
+  editLine = (id: string, first: number, text: string | null) => this.reviewed(`edit ${id} ${first} ${text}`, id);
+  labelLines = (id: string, firsts: number[], speaker: string | null) =>
+    this.reviewed(`label ${id} ${firsts.join(",")} ${speaker}`, id);
+  splitLine = (id: string, first: number, before: number) => this.reviewed(`split ${id} ${first} ${before}`, id);
+  mergeLine = (id: string, first: number) => this.reviewed(`merge ${id} ${first}`, id);
+  addSpeaker = (name: string) => this.answer(`add speaker ${name}`);
+  renameSpeaker = (id: string, name: string) => this.answer(`rename speaker ${id} ${name}`);
+  removeSpeaker = (id: string) => this.answer(`remove speaker ${id}`);
   startTranscription = async (model: string) => void this.calls.push(`transcribe ${model}`);
   stopTranscription = async () => void this.calls.push("stop speech");
   dropTranscript = async (id: string) => {
@@ -352,20 +366,20 @@ describe("what this computer can show", () => {
 
 describe("transcripts", () => {
   const track = (done_s: number, id = "a") => ({ source_id: id, done_s, total_s: 600, complete: done_s >= 600 });
-  const transcriptOf = (id: string, lines: number): Transcript => ({
-    source_id: id,
-    model: "m",
-    language: "en",
-    done_samples: 0,
-    complete: false,
-    segments: Array.from({ length: lines }, (_, i) => ({
+  const linesOf = (count: number, change: Partial<Line> = {}): Line[] =>
+    Array.from({ length: count }, (_, i) => ({
+      first: i,
+      end: i + 1,
       start_s: i,
       end_s: i + 1,
       text: `line ${i}`,
-      confidence: 0.9,
-      words: [],
-    })),
-  });
+      words: ["line", `${i}`],
+      machine_text: `line ${i}`,
+      edited: false,
+      speaker: null,
+      low: false,
+      ...change,
+    }));
   const fast: ModelView = { id: "fast", size_bytes: 1, present: true, recommended: true };
 
   function ready(change: (fake: Fake) => void) {
@@ -379,12 +393,12 @@ describe("transcripts", () => {
   it("are read when a case is opened, and nothing starts without a chosen model", async () => {
     const { fake, store } = ready((fake) => {
       fake.speech = { running: false, tracks: [track(300)] };
-      fake.made.set("a", transcriptOf("a", 2));
+      fake.made.set("a", linesOf(2));
       fake.offered = [fast];
     });
     await settle();
     expect(store.state.speech).toMatchObject({ running: false, tracks: [track(300)] });
-    expect(store.state.transcripts.a.segments).toHaveLength(2);
+    expect(store.state.lines.a).toHaveLength(2);
     expect(fake.calls).toEqual([]);
   });
 
@@ -429,12 +443,12 @@ describe("transcripts", () => {
 
     // Five minutes of audio in ten seconds leaves ten seconds for the rest.
     fake.clock = 11000;
-    fake.made.set("a", transcriptOf("a", 3));
+    fake.made.set("a", linesOf(3));
     fake.say({ kind: "progress", source_id: "a", tracks: [track(300)] });
     await settle();
     expect(store.state.speech).toMatchObject({ running: true, loading: false });
     expect(store.state.speech?.leftS).toBeCloseTo(10, 6);
-    expect(store.state.transcripts.a.segments).toHaveLength(3);
+    expect(store.state.lines.a).toHaveLength(3);
 
     fake.say({ kind: "finished", tracks: [track(600)] });
     expect(store.state.speech).toMatchObject({ running: false, leftS: null });
@@ -482,13 +496,68 @@ describe("transcripts", () => {
   it("can be thrown away to be made again", async () => {
     const { fake, store } = ready((fake) => {
       fake.speech = { running: false, tracks: [track(600)] };
-      fake.made.set("a", transcriptOf("a", 2));
+      fake.made.set("a", linesOf(2));
     });
     await settle();
     fake.speech = { running: false, tracks: [track(0)] };
     await store.redoTranscript("a");
     expect(fake.calls).toEqual(["drop transcript a"]);
-    expect(store.state.transcripts).toEqual({});
+    expect(store.state.lines).toEqual({});
     expect(store.state.speech?.tracks[0].done_s).toBe(0);
+  });
+  it("show a correction once it is made, and stay as they were if it fails", async () => {
+    const { fake, store } = ready((fake) => {
+      fake.speech = { running: false, tracks: [track(600)] };
+      fake.made.set("a", linesOf(2));
+    });
+    await settle();
+    fake.calls = [];
+
+    fake.review = Promise.resolve(linesOf(2, { edited: true }));
+    expect(await store.editLine("a", 0, "Line nought")).toBe(true);
+    expect(await store.labelLines("a", [0, 1], "s1")).toBe(true);
+    expect(await store.splitLine("a", 0, 1)).toBe(true);
+    expect(await store.mergeLine("a", 0)).toBe(true);
+    expect(fake.calls).toEqual(["edit a 0 Line nought", "label a 0,1 s1", "split a 0 1", "merge a 0"]);
+    expect(store.state.lines.a[0].edited).toBe(true);
+
+    const before = store.state.lines;
+    fake.review = Promise.reject("no line begins at word 9");
+    expect(await store.editLine("a", 9, "x")).toBe(false);
+    expect(store.state.lines).toBe(before);
+    expect(store.state.error).toMatch(/word 9/);
+  });
+
+  it("do not go back to an older answer that comes late", async () => {
+    const { fake, store } = ready((fake) => {
+      fake.speech = { running: true, tracks: [track(300)] };
+      fake.made.set("a", linesOf(2));
+    });
+    await settle();
+
+    // A piece is finished and its lines are asked for, slowly.
+    const slow = deferred<Line[]>();
+    fake.lines = () => slow.promise;
+    fake.say({ kind: "progress", source_id: "a", tracks: [track(600)] });
+    // Meanwhile a correction is made and answered.
+    fake.review = Promise.resolve(linesOf(3, { edited: true }));
+    await store.editLine("a", 0, "x");
+    slow.resolve(linesOf(3));
+    await settle();
+    expect(store.state.lines.a[0].edited).toBe(true);
+  });
+
+  it("are read again when the speakers change", async () => {
+    const { fake, store } = ready((fake) => {
+      fake.speech = { running: false, tracks: [track(600)] };
+      fake.made.set("a", linesOf(1, { speaker: "s1" }));
+    });
+    await settle();
+    fake.made.set("a", linesOf(1));
+    fake.next = caseOf(["a"]);
+    expect(await store.removeSpeaker("s1")).toBe(true);
+    await settle();
+    expect(fake.calls).toContain("remove speaker s1");
+    expect(store.state.lines.a[0].speaker).toBeNull();
   });
 });

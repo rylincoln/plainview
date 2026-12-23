@@ -6,12 +6,12 @@
 import type {
   CaseView,
   ImportEvent,
+  Line,
   ModelView,
   Settings,
   SpeechEvent,
   SpeechView,
   TrackProgress,
-  Transcript,
   WallClock,
 } from "./api";
 import { isVideoName } from "./cameras";
@@ -42,7 +42,14 @@ export interface Backend {
   dropPlaybackCopy(id: string): Promise<CaseView>;
   setLanguage(language: string | null): Promise<CaseView>;
   transcription(): Promise<SpeechView>;
-  transcript(id: string): Promise<Transcript | null>;
+  lines(id: string): Promise<Line[]>;
+  editLine(id: string, first: number, text: string | null): Promise<Line[]>;
+  labelLines(id: string, firsts: number[], speaker: string | null): Promise<Line[]>;
+  splitLine(id: string, first: number, before: number): Promise<Line[]>;
+  mergeLine(id: string, first: number): Promise<Line[]>;
+  addSpeaker(name: string): Promise<CaseView>;
+  renameSpeaker(id: string, name: string): Promise<CaseView>;
+  removeSpeaker(id: string): Promise<CaseView>;
   startTranscription(model: string): Promise<void>;
   stopTranscription(): Promise<void>;
   dropTranscript(id: string): Promise<SpeechView>;
@@ -93,8 +100,11 @@ export interface CaseState {
   work: PictureWork | null;
   /** Null until it has been asked for. */
   speech: Speech | null;
-  /** Transcripts by the id of the video whose audio they are of. */
-  transcripts: Record<string, Transcript>;
+  /**
+   * Transcript lines, as the reviewer has them, by the id of the video whose
+   * audio they are of.
+   */
+  lines: Record<string, Line[]>;
 }
 
 const EMPTY: CaseState = {
@@ -104,7 +114,7 @@ const EMPTY: CaseState = {
   error: null,
   work: null,
   speech: null,
-  transcripts: {},
+  lines: {},
 };
 
 /** Whether the case is lined up and nothing is being imported. */
@@ -122,6 +132,9 @@ export class CaseStore {
   private speechHeld = false;
   /** When transcription started and how much audio was done by then. */
   private speechStart: { atMs: number; done: number } | null = null;
+  /** Counts the times lines were asked for, and which asking each video shows. */
+  private asked = 0;
+  private shown: Record<string, number> = {};
 
   constructor(private backend: Backend) {}
 
@@ -148,7 +161,7 @@ export class CaseStore {
   adopt(view: CaseView): void {
     this.showing++;
     this.speechHeld = false;
-    this.set({ view, progress: null, stopping: false, work: null, speech: null, transcripts: {} });
+    this.set({ view, progress: null, stopping: false, work: null, speech: null, lines: {} });
     void this.checkPictures();
     void this.refreshSpeech();
   }
@@ -156,7 +169,7 @@ export class CaseStore {
   close(): void {
     this.backend.closeCase().catch(this.fail);
     this.showing++;
-    this.set({ view: null, progress: null, stopping: false, work: null, speech: null, transcripts: {} });
+    this.set({ view: null, progress: null, stopping: false, work: null, speech: null, lines: {} });
   }
 
   /** Adds the videos among `paths` and brings the case up to date. */
@@ -244,11 +257,46 @@ export class CaseStore {
     try {
       const speech = await this.backend.dropTranscript(id);
       if (!current()) return;
-      const { [id]: _gone, ...transcripts } = this.state.transcripts;
-      this.set({ speech: { ...speech, loading: false, leftS: null }, transcripts });
+      const { [id]: _gone, ...lines } = this.state.lines;
+      // An answer still on its way is about the transcript thrown away.
+      this.shown[id] = ++this.asked;
+      this.set({ speech: { ...speech, loading: false, leftS: null }, lines });
     } catch (e) {
       if (current()) this.fail(e);
     }
+  }
+
+  /** Corrects a line's text; null puts back what the machine heard. */
+  editLine(id: string, first: number, text: string | null): Promise<boolean> {
+    return this.review(id, () => this.backend.editLine(id, first, text));
+  }
+
+  /** Says who spoke the lines that begin with `firsts`; null for nobody. */
+  labelLines(id: string, firsts: number[], speaker: string | null): Promise<boolean> {
+    return this.review(id, () => this.backend.labelLines(id, firsts, speaker));
+  }
+
+  /** Splits a line in two, the second starting with its word `before`. */
+  splitLine(id: string, first: number, before: number): Promise<boolean> {
+    return this.review(id, () => this.backend.splitLine(id, first, before));
+  }
+
+  /** Joins a line to the one after it. */
+  mergeLine(id: string, first: number): Promise<boolean> {
+    return this.review(id, () => this.backend.mergeLine(id, first));
+  }
+
+  addSpeaker(name: string): Promise<boolean> {
+    return this.edit(() => this.backend.addSpeaker(name));
+  }
+
+  renameSpeaker(id: string, name: string): Promise<boolean> {
+    return this.edit(() => this.backend.renameSpeaker(id, name));
+  }
+
+  /** Takes a speaker off the list; their lines lose the label. */
+  removeSpeaker(id: string): Promise<boolean> {
+    return this.edit(() => this.backend.removeSpeaker(id));
   }
 
   /** What this computer can show of the video `id`. */
@@ -302,6 +350,34 @@ export class CaseStore {
     }
   }
 
+  /**
+   * Makes one change to the transcript of the video `id` and shows the lines
+   * it leaves. Answers whether it was made; a failure is reported here and
+   * the lines stay as they were.
+   */
+  private async review(id: string, change: () => Promise<Line[]>): Promise<boolean> {
+    const current = this.sameCase();
+    try {
+      await this.showLines(id, change, current);
+      return current();
+    } catch (e) {
+      if (current()) this.fail(e);
+      return false;
+    }
+  }
+
+  /**
+   * Shows what `ask` answers as the lines of `id`, unless something asked
+   * later has been shown already: answers can come back out of order.
+   */
+  private async showLines(id: string, ask: () => Promise<Line[]>, current: () => boolean): Promise<void> {
+    const asked = ++this.asked;
+    const lines = await ask();
+    if (!current() || asked < (this.shown[id] ?? 0)) return;
+    this.shown[id] = asked;
+    this.set({ lines: { ...this.state.lines, [id]: lines } });
+  }
+
   private async startImport(add: string[]): Promise<void> {
     const view = this.state.view;
     if (!view || view.importing) return;
@@ -337,7 +413,7 @@ export class CaseStore {
       const was = this.state.speech;
       this.set({ speech: { loading: false, leftS: null, ...was, ...speech } });
       for (const track of speech.tracks) {
-        if (track.done_s > 0) await this.readTranscript(track.source_id, current);
+        if (track.done_s > 0) await this.readLines(track.source_id, current);
       }
       if (speech.running || this.speechHeld || speech.tracks.every((t) => t.complete)) return;
       const [settings, models] = await Promise.all([this.backend.settings(), this.backend.models()]);
@@ -349,10 +425,8 @@ export class CaseStore {
     }
   }
 
-  private async readTranscript(id: string, current: () => boolean): Promise<void> {
-    const transcript = await this.backend.transcript(id);
-    if (!current() || !transcript) return;
-    this.set({ transcripts: { ...this.state.transcripts, [id]: transcript } });
+  private readLines(id: string, current: () => boolean): Promise<void> {
+    return this.showLines(id, () => this.backend.lines(id), current);
   }
 
   private async spoken(event: SpeechEvent): Promise<void> {
@@ -367,7 +441,7 @@ export class CaseStore {
         const now = { atMs: this.backend.now(), done: done.done };
         const leftS = this.speechStart ? secondsLeft(this.speechStart, now, done.total) : null;
         this.set({ speech: { running: true, loading: false, tracks: event.tracks, leftS } });
-        return this.readTranscript(event.source_id, current).catch(this.fail);
+        return this.readLines(event.source_id, current).catch(this.fail);
       }
       case "finished":
         return this.set({ speech: { running: false, loading: false, tracks: event.tracks, leftS: null } });

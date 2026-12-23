@@ -1,36 +1,46 @@
 // A transcript as the viewer shows it: lines on the shared timeline, the line
 // being said, and search.
 
-import type { SyncResult, TrackProgress, Transcript } from "./api";
+import type { Line, SyncResult, TrackProgress } from "./api";
 import { type Camera, timelineAt } from "./timeline";
 
-/** A line the model was less sure of than this is marked. */
-export const LOW_CONFIDENCE = 0.6;
-
-export interface Line {
-  /** Timeline times, in seconds. */
+/** A line with its place on the timeline, in seconds. */
+export interface Placed extends Line {
   start: number;
-  end: number;
-  text: string;
-  /** Whether the model was unsure of it. */
-  low: boolean;
+  stop: number;
 }
 
-/** The transcript's lines placed on the timeline by the camera it was made from. */
-export function linesOf(transcript: Transcript, cam: Camera): Line[] {
-  return transcript.segments.map((s) => ({
-    start: timelineAt(cam, s.start_s),
-    end: timelineAt(cam, s.end_s),
-    text: s.text,
-    low: s.confidence < LOW_CONFIDENCE,
+/** The lines placed on the timeline by the camera their transcript was made from. */
+export function placed(lines: Line[], cam: Camera): Placed[] {
+  return lines.map((line) => ({
+    ...line,
+    start: timelineAt(cam, line.start_s),
+    stop: timelineAt(cam, line.end_s),
   }));
+}
+
+/**
+ * The lines picked by a click on the line at `to` after one at `anchor`
+ * with shift held: those two and all between, by their first words.
+ */
+export function picked(lines: Line[], anchor: number, to: number): number[] {
+  const at = (first: number) => lines.findIndex((l) => l.first === first);
+  const [a, b] = [at(anchor), at(to)];
+  if (b < 0) return [];
+  if (a < 0) return [to];
+  return lines.slice(Math.min(a, b), Math.max(a, b) + 1).map((l) => l.first);
+}
+
+/** Whether the reviewer has corrected or labelled any of the lines. */
+export function hasWork(lines: Line[]): boolean {
+  return lines.some((l) => l.edited || l.speaker !== null);
 }
 
 /**
  * The line to show as current at timeline time T: the one being said, or
  * else the last one that was. -1 before the first line begins.
  */
-export function lineAt(lines: Line[], T: number): number {
+export function lineAt(lines: Placed[], T: number): number {
   let lo = 0;
   let hi = lines.length;
   while (lo < hi) {
