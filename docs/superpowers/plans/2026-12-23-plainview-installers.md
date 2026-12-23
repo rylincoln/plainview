@@ -41,3 +41,32 @@ Plan 3 settled that the stage 2 on-screen acceptance would be closed before this
 - Pushing a tag or publishing a release.
 - Code signing certificates.
 - Trying an installer on a real Windows or Linux computer.
+
+## Amendments made during execution
+
+These override the text above.
+
+- **The bundled folder is `ffmpeg/bin`**, with the licence texts and a `README.txt` naming the source beside it.
+- **Windows bundles the build with shared libraries** (smaller); **Linux bundles the one where each program is one file.** The AppImage tool follows every library it finds and could not work out how ffmpeg's shared ones find each other. That makes the Linux installers large.
+- **The macOS ffmpeg is built without network support**, and its playback copies may use the system's software encoder: a Mac with no hardware encoder to offer, such as GitHub's Intel one, could otherwise make none.
+- **An `.rpm` is built too**, as the spec lists.
+- **The release workflow also runs on a push that changes it, `scripts/` or the two settings files**, since a workflow can only be started by hand once it is on the main branch.
+- **`--tools-report <file>`** was added to the app: it writes which ffmpeg and ffprobe it would use and quits. The workflow installs each installer (or unpacks it), starts the app that way and runs the programs it names.
+- **Signing is not "switched on by adding secrets" in full.** The macOS signing variables are passed through when secrets of those names exist; that has never been tried, and the two ffmpeg programs inside the app will probably need signing for Apple to notarize it. Windows signing is not wired.
+- **The update notice shows the address of the releases page as text to copy**, not a link: opening a browser would need another plugin and permission.
+- **The workflows' actions were moved to the versions that run on Node 24.**
+
+### Checked
+
+- macOS, by hand at a terminal: the ffmpeg built by the script passes the whole Rust test suite; the app bundle made with the release settings is validly signed ad hoc and finds the ffmpeg inside it.
+- GitHub Actions, run 51321075712: on Linux, Windows and an Intel Mac the test suite passed with the bundled ffmpeg, the installers were built, and each installed or unpacked app found and ran its own ffmpeg. The `.rpm` was only checked for holding the two programs.
+- Sizes: Windows setup 53 MB; `.deb` and `.rpm` 128 MB each; AppImage 195 MB; Intel Mac disk image 28 MB; Apple Silicon disk image 24 MB.
+
+### Not yet checked
+
+- No installer has been run by a person on any system, and no installed app has been used: playback, transcription and the save dialog in an installed app are untried.
+- The `.rpm` has not been installed anywhere.
+- No tag has been pushed, so the job that drafts a release has never run.
+- The update check has never met a real release; its tests use a server on the same computer.
+- The question about checking for new versions, the notice and the setting have not been looked at on screen.
+- Signing of any kind.
