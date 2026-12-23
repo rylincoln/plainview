@@ -27,6 +27,14 @@ const QUIET_HOPS: usize = 50;
 const LANGUAGE_WINDOWS: usize = 5;
 const LANGUAGE_WINDOW_S: usize = 30;
 
+/// Languages written without spaces between words.
+const UNSPACED: [&str; 6] = ["zh", "ja", "th", "lo", "my", "yue"];
+
+/// Whether words in the language with this code are written apart.
+pub fn written_with_spaces(language: &str) -> bool {
+    !UNSPACED.contains(&language)
+}
+
 /// One word and when it was said, in seconds into the source's own file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Word {
@@ -185,7 +193,8 @@ fn folder(dir: &Path) -> PathBuf {
 }
 
 /// The source to transcribe for each track that has audio: the one of the
-/// track's sources that already has a transcript, else the track's lead.
+/// track's sources whose transcript the reviewer has worked on, else one
+/// that has a transcript at all, else the track's lead.
 fn tracked(case: &Case, dir: &Path) -> Result<Vec<(String, Option<Transcript>)>> {
     let Some(sync) = &case.sync else {
         return Ok(Vec::new());
@@ -196,13 +205,21 @@ fn tracked(case: &Case, dir: &Path) -> Result<Vec<(String, Option<Transcript>)>>
         if !audible(&track.id) {
             continue;
         }
-        let mut chosen = (track.id.clone(), Transcript::open(dir, &track.id)?);
-        for id in track.source_ids.iter().filter(|id| **id != track.id) {
-            if chosen.1.is_some() {
-                break;
-            }
-            if let Some(found) = Transcript::open(dir, id)? {
+        // The lead first, then the others.
+        let mut ids = vec![&track.id];
+        ids.extend(track.source_ids.iter().filter(|id| **id != track.id));
+        let mut chosen = (track.id.clone(), None);
+        for id in ids {
+            let Some(found) = Transcript::open(dir, id)? else {
+                continue;
+            };
+            // One the reviewer has worked on is kept over any other.
+            let reviewed = crate::review::has_work(dir, id);
+            if chosen.1.is_none() || reviewed {
                 chosen = (id.clone(), Some(found));
+            }
+            if reviewed {
+                break;
             }
         }
         out.push(chosen);
@@ -281,6 +298,8 @@ pub fn keep(case_dir: &Path, job: &Job, heard: Heard, model: &str) -> Result<boo
         return Ok(false);
     }
     let mut transcript = if job.start == 0 {
+        // Begun afresh: what the reviewer did was about the old words.
+        crate::review::set_aside(case_dir, &job.source_id)?;
         Transcript {
             schema_version: SCHEMA_VERSION,
             source_id: job.source_id.clone(),

@@ -15,6 +15,7 @@ use plainview_core::pipeline::{
     Progress, Stage,
 };
 use plainview_core::playback::{make_test_clip, pick_encoder, TestClip};
+use plainview_core::review::forget as forget_transcript;
 use plainview_core::transcript::{
     hear, keep, next_job, progress_of, TrackProgress, Transcriber, Transcript,
 };
@@ -471,7 +472,7 @@ impl Session {
     /// Deletes a video's machine transcript, so that it is made afresh.
     pub fn drop_transcript(&self, id: &str) -> Res<SpeechView> {
         let claim = self.claim()?;
-        Transcript::remove(&claim.dir, id).map_err(message)?;
+        forget_transcript(&claim.dir, id).map_err(message)?;
         drop(claim);
         self.transcription()
     }

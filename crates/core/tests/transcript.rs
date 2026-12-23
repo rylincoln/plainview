@@ -7,6 +7,7 @@ use common::{make_media, noise, AudioKind, MediaSpec};
 use plainview_core::case::Case;
 use plainview_core::media::Tools;
 use plainview_core::pipeline::{forget_source, import_and_sync};
+use plainview_core::review::{lines_of, set_text, Reviewed};
 use plainview_core::transcript::{
     hear, keep, loudest_windows, next_job, progress_of, quietest, transcribe_until, Heard, Segment,
     Transcriber, Transcript, Word,
@@ -304,9 +305,83 @@ fn removing_a_source_removes_its_transcript() {
     assert!(Transcript::path(&dir, "a").is_file());
     assert!(Transcript::path(&dir, "b").is_file());
 
+    set_text(&dir, "a", 0, Some("Corrected.")).unwrap();
+    set_text(&dir, "b", 0, Some("Corrected.")).unwrap();
+
     forget_source(&dir, "a").unwrap();
     assert!(!Transcript::path(&dir, "a").exists());
     assert!(Transcript::path(&dir, "b").is_file());
+    // The reviewer's work on it is put out of use, never deleted.
+    assert!(Reviewed::open(&dir, "a").unwrap().is_none());
+    assert_eq!(set_aside(&dir), 1);
+    assert!(Reviewed::open(&dir, "b").unwrap().is_some());
+}
+
+/// How many files of reviewer's work have been set aside in the case.
+fn set_aside(dir: &Path) -> usize {
+    std::fs::read_dir(dir.join("transcripts").join("reviewed"))
+        .unwrap()
+        .filter(|e| {
+            let name = e.as_ref().unwrap().file_name();
+            name.to_string_lossy().ends_with(".set-aside.json")
+        })
+        .count()
+}
+
+#[test]
+fn corrections_are_set_aside_when_the_transcript_is_begun_again() {
+    let setup = Setup::new(&audio(700, &[290, 605]));
+    let dir = setup.dir();
+    let mut counter = Counter::new("fake-1");
+    counter.stop_at = Some(1);
+    let _ = run(&dir, &mut counter);
+    set_text(&dir, "a", 0, Some("Corrected.")).unwrap();
+
+    // Carrying on with the same model leaves them be.
+    let mut counter = Counter::new("fake-1");
+    counter.stop_at = Some(1);
+    let _ = run(&dir, &mut counter);
+    assert!(lines_of(&dir, "a").unwrap()[0].edited);
+    assert_eq!(set_aside(&dir), 0);
+
+    // Another model begins again, with words of its own.
+    run(&dir, &mut Counter::new("fake-2")).unwrap();
+    assert!(Reviewed::open(&dir, "a").unwrap().is_none());
+    assert!(lines_of(&dir, "a").unwrap().iter().all(|l| !l.edited));
+    assert_eq!(set_aside(&dir), 1);
+}
+
+#[test]
+fn of_sources_that_share_audio_the_one_with_corrections_is_kept() {
+    let shared = noise(30);
+    let setup = Setup::new(&shared);
+    setup.add("b.mp4", &shared);
+    let dir = setup.dir();
+    run(&dir, &mut Counter::new("fake-1")).unwrap();
+    let lead = progress_of(&dir).unwrap()[0].source_id.clone();
+    let other = if lead == "a" { "b" } else { "a" };
+
+    // As if the other had been a track of its own, transcribed and corrected,
+    // before the two were found to be one recording.
+    let case = Case::open(&dir).unwrap();
+    let mut transcript = Transcript::open(&dir, &lead).unwrap().unwrap();
+    transcript.source_id = other.to_string();
+    transcript.sha256 = case
+        .sources
+        .iter()
+        .find(|s| s.id == other)
+        .unwrap()
+        .sha256
+        .clone();
+    transcript.save(&dir).unwrap();
+    assert_eq!(progress_of(&dir).unwrap()[0].source_id, lead);
+
+    set_text(&dir, other, 0, Some("Corrected.")).unwrap();
+    let progress = progress_of(&dir).unwrap();
+    assert_eq!(progress.len(), 1);
+    assert_eq!(progress[0].source_id, other);
+    assert!(progress[0].complete);
+    assert!(next_job(&dir, "fake-1").unwrap().is_none());
 }
 
 #[test]

@@ -1,0 +1,551 @@
+//! The reviewer's version of a transcript: corrections, speaker labels, and
+//! lines split or joined, kept apart from the machine's words and on top of
+//! them.
+//!
+//! Only the lines the reviewer has touched are stored. Each says which of the
+//! machine's words it is made of, so that it can always be traced back and
+//! put back. Everything else shows as the machine divided it, which is how
+//! lines keep appearing while a recording is still being transcribed.
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::case::{
+    create_fresh, io_error, is_valid_id, now_rfc3339, remove_if_present, Case, Speaker,
+};
+use crate::transcript::{written_with_spaces, Transcript, Word};
+use crate::{Error, Result};
+
+const SCHEMA_VERSION: u32 = 1;
+/// A line the model was less sure of than this is marked until corrected.
+pub const LOW_CONFIDENCE: f32 = 0.6;
+
+/// A line the reviewer has corrected, labelled, split off or joined up.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Kept {
+    /// The machine's words it is made of: the first, and one past the last,
+    /// counting every word of the transcript from 0.
+    pub first: usize,
+    pub end: usize,
+    /// The reviewer's text; absent while the machine's stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// A speaker's id from `case.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
+}
+
+/// The contents of `transcripts/reviewed/<source id>.json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Reviewed {
+    pub schema_version: u32,
+    pub source_id: String,
+    /// The machine transcript this was made on top of: the fingerprint of
+    /// its audio's source, its model and its language.
+    pub sha256: String,
+    pub model: String,
+    pub language: String,
+    /// In order, none overlapping another.
+    pub lines: Vec<Kept>,
+}
+
+/// A line of a transcript as the reviewer has it, for showing.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Line {
+    /// The machine's words it is made of, as in [`Kept`]. `first` names the
+    /// line when it is to be changed.
+    pub first: usize,
+    pub end: usize,
+    /// Seconds into the source's own file.
+    pub start_s: f64,
+    pub end_s: f64,
+    /// What to show.
+    pub text: String,
+    /// The words of `text`: where the line can be split.
+    pub words: Vec<String>,
+    /// What the machine heard for these words.
+    pub machine_text: String,
+    /// Whether `text` is the reviewer's.
+    pub edited: bool,
+    /// The id of a speaker who is in the case.
+    pub speaker: Option<String>,
+    /// Whether the model was unsure of it and nobody has corrected it.
+    pub low: bool,
+}
+
+impl Reviewed {
+    pub fn path(dir: &Path, source_id: &str) -> PathBuf {
+        folder(dir).join(format!("{source_id}.json"))
+    }
+
+    /// The reviewer's work on a source in the case in `dir`, if there is any.
+    pub fn open(dir: &Path, source_id: &str) -> Result<Option<Reviewed>> {
+        if !is_valid_id(source_id) {
+            return Err(Error::BadCase(format!("invalid source id {source_id:?}")));
+        }
+        let path = Self::path(dir, source_id);
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io_error(&path, e)),
+        };
+        let bad = |detail: String| Error::BadCase(format!("{}: {detail}", path.display()));
+        let json: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|e| bad(e.to_string()))?;
+        match json.get("schema_version").and_then(|v| v.as_u64()) {
+            Some(v) if v == u64::from(SCHEMA_VERSION) => {}
+            Some(v) => return Err(bad(format!("unsupported schema version {v}"))),
+            None => return Err(bad("no schema version".to_string())),
+        }
+        let reviewed: Reviewed = serde_json::from_value(json).map_err(|e| bad(e.to_string()))?;
+        if reviewed.source_id != source_id {
+            return Err(bad(format!("is for source {:?}", reviewed.source_id)));
+        }
+        Ok(Some(reviewed))
+    }
+
+    /// Writes it in `dir`, replacing the old one in one step.
+    pub fn save(&self, dir: &Path) -> Result<()> {
+        let folder = folder(dir);
+        fs::create_dir_all(&folder).map_err(|e| io_error(&folder, e))?;
+        let path = Self::path(dir, &self.source_id);
+        let tmp = folder.join(format!("{}.json.tmp", self.source_id));
+        let bad = |e: serde_json::Error| Error::BadCase(format!("{}: {e}", path.display()));
+        let mut json = serde_json::to_vec_pretty(self).map_err(bad)?;
+        json.push(b'\n');
+
+        let mut file = create_fresh(&tmp)?;
+        file.write_all(&json)
+            .and_then(|()| file.sync_all())
+            .map_err(|e| io_error(&tmp, e))?;
+        // Windows cannot rename a file that is still open.
+        drop(file);
+        fs::rename(&tmp, &path).map_err(|e| io_error(&path, e))
+    }
+
+    /// Whether this was made on top of `machine` as it now is.
+    fn is_on(&self, machine: &Transcript) -> bool {
+        self.sha256 == machine.sha256
+            && self.model == machine.model
+            && self.language == machine.language
+    }
+}
+
+fn folder(dir: &Path) -> PathBuf {
+    dir.join("transcripts").join("reviewed")
+}
+
+/// Whether the reviewer has worked on this source's transcript.
+pub fn has_work(dir: &Path, source_id: &str) -> bool {
+    Reviewed::path(dir, source_id).is_file()
+}
+
+/// Puts the reviewer's work on a source out of use without deleting it: the
+/// file is renamed to `<id>.<time>.set-aside.json`. Nothing happens if there
+/// is none.
+pub fn set_aside(dir: &Path, source_id: &str) -> Result<()> {
+    let path = Reviewed::path(dir, source_id);
+    if !path.is_file() {
+        return Ok(());
+    }
+    // No colons: Windows does not allow them in a file name.
+    let stamp: String = now_rfc3339()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    let mut to = folder(dir).join(format!("{source_id}.{stamp}.set-aside.json"));
+    let mut n = 2;
+    while to.exists() {
+        to = folder(dir).join(format!("{source_id}.{stamp}-{n}.set-aside.json"));
+        n += 1;
+    }
+    fs::rename(&path, &to).map_err(|e| io_error(&path, e))
+}
+
+/// Deletes a source's machine transcript in `dir` and sets the reviewer's
+/// work on it aside: it was about words that are gone.
+pub fn forget(dir: &Path, source_id: &str) -> Result<()> {
+    set_aside(dir, source_id)?;
+    remove_if_present(&folder(dir).join(format!("{source_id}.json.tmp")))?;
+    Transcript::remove(dir, source_id)
+}
+
+/// The machine's words counted from 0 across the whole transcript.
+struct Words<'a> {
+    machine: &'a Transcript,
+    all: Vec<&'a Word>,
+    /// For each segment that has words, its place in the transcript and the
+    /// count of its first word and of one past its last.
+    segments: Vec<(usize, usize, usize)>,
+}
+
+impl<'a> Words<'a> {
+    fn of(machine: &'a Transcript) -> Self {
+        let mut all = Vec::new();
+        let mut segments = Vec::new();
+        for (i, segment) in machine.segments.iter().enumerate() {
+            // A segment with no words cannot be pointed at; the speech
+            // adapter makes none.
+            if segment.words.is_empty() {
+                continue;
+            }
+            let first = all.len();
+            all.extend(segment.words.iter());
+            segments.push((i, first, all.len()));
+        }
+        Words {
+            machine,
+            all,
+            segments,
+        }
+    }
+
+    /// The segments that words `first..end` are drawn from.
+    fn drawn_from(&self, first: usize, end: usize) -> impl Iterator<Item = &(usize, usize, usize)> {
+        self.segments
+            .iter()
+            .filter(move |(_, a, b)| *a < end && first < *b)
+    }
+
+    /// What the machine heard in words `first..end`.
+    fn text(&self, first: usize, end: usize) -> String {
+        if let Some((i, _, _)) = self
+            .segments
+            .iter()
+            .find(|(_, a, b)| *a == first && *b == end)
+        {
+            return self.machine.segments[*i].text.clone();
+        }
+        self.said(first, end).join(self.joiner())
+    }
+
+    fn said(&self, first: usize, end: usize) -> Vec<String> {
+        self.all[first..end]
+            .iter()
+            .map(|w| w.text.clone())
+            .collect()
+    }
+
+    fn joiner(&self) -> &'static str {
+        if written_with_spaces(&self.machine.language) {
+            " "
+        } else {
+            ""
+        }
+    }
+
+    /// Every line, touched or not, in order: the kept lines and, between
+    /// them, the machine's segments. An error if `kept` does not fit the
+    /// transcript.
+    fn whole(&self, kept: &[Kept]) -> Result<Vec<Kept>> {
+        let bad = |detail: String| Error::BadCase(format!("reviewed transcript: {detail}"));
+        let mut out = Vec::new();
+        let mut kept = kept.iter().peekable();
+        let mut at = 0;
+        let mut segments = self.segments.iter().peekable();
+        while at < self.all.len() {
+            while segments.next_if(|(_, _, b)| *b <= at).is_some() {}
+            match kept.peek() {
+                Some(line) if line.first == at => {
+                    if line.end <= line.first || line.end > self.all.len() {
+                        return Err(bad(format!(
+                            "a line of words {} to {} does not fit",
+                            line.first, line.end
+                        )));
+                    }
+                    if line.text.as_ref().is_some_and(|t| t.trim().is_empty()) {
+                        return Err(bad(format!("the line at word {at} has empty text")));
+                    }
+                    out.push((*line).clone());
+                    at = line.end;
+                    kept.next();
+                }
+                next => {
+                    // Untouched words stand as the machine's segment, whole.
+                    let Some((_, a, b)) = segments.peek().filter(|(_, a, _)| *a == at) else {
+                        return Err(bad(format!("word {at} belongs to no line")));
+                    };
+                    if next.is_some_and(|line| line.first < *b) {
+                        return Err(bad(format!("word {a} belongs to no line")));
+                    }
+                    out.push(Kept {
+                        first: *a,
+                        end: *b,
+                        text: None,
+                        speaker: None,
+                    });
+                    at = *b;
+                }
+            }
+        }
+        if let Some(line) = kept.next() {
+            return Err(bad(format!(
+                "the line at word {} is out of order or past the end",
+                line.first
+            )));
+        }
+        Ok(out)
+    }
+
+    /// Whether `line` says nothing the machine's transcript does not.
+    fn untouched(&self, line: &Kept) -> bool {
+        line.text.is_none()
+            && line.speaker.is_none()
+            && self
+                .segments
+                .iter()
+                .any(|(_, a, b)| *a == line.first && *b == line.end)
+    }
+
+    /// `text` as it is to be kept: tidied, and `None` if it is what the
+    /// machine has for these words anyway.
+    fn corrected(&self, first: usize, end: usize, text: &str) -> Option<String> {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let machine = self.text(first, end);
+        let same = text == machine.split_whitespace().collect::<Vec<_>>().join(" ");
+        (!text.is_empty() && !same).then_some(text)
+    }
+
+    fn line(&self, kept: &Kept, speakers: &[Speaker]) -> Line {
+        let (first, end) = (kept.first, kept.end);
+        let machine_text = self.text(first, end);
+        let mut start_s = self.all[first].start_s;
+        let mut end_s = self.all[end - 1].end_s;
+        let mut unsure = false;
+        for (i, a, b) in self.drawn_from(first, end) {
+            let segment = &self.machine.segments[*i];
+            // A line that begins or ends where a segment does takes the
+            // segment's own time there, as the machine gave it.
+            if *a == first {
+                start_s = segment.start_s;
+            }
+            if *b == end {
+                end_s = segment.end_s;
+            }
+            unsure |= segment.confidence < LOW_CONFIDENCE;
+        }
+        let words = match &kept.text {
+            Some(text) => text.split_whitespace().map(str::to_string).collect(),
+            None => self.said(first, end),
+        };
+        Line {
+            first,
+            end,
+            start_s,
+            end_s: end_s.max(start_s),
+            text: kept.text.clone().unwrap_or_else(|| machine_text.clone()),
+            words,
+            machine_text,
+            edited: kept.text.is_some(),
+            speaker: kept
+                .speaker
+                .clone()
+                .filter(|id| speakers.iter().any(|s| s.id == *id)),
+            low: unsure && kept.text.is_none(),
+        }
+    }
+}
+
+/// The lines of `machine` as the reviewer has them. Work made on top of
+/// another transcript than this one is passed over.
+pub fn lines(
+    machine: &Transcript,
+    reviewed: Option<&Reviewed>,
+    speakers: &[Speaker],
+) -> Result<Vec<Line>> {
+    let words = Words::of(machine);
+    let kept = reviewed
+        .filter(|r| r.is_on(machine))
+        .map_or(&[][..], |r| &r.lines);
+    Ok(words
+        .whole(kept)?
+        .iter()
+        .map(|line| words.line(line, speakers))
+        .collect())
+}
+
+/// The lines of a source's transcript in the case in `dir`; none if it has
+/// not been started. Nothing is written.
+pub fn lines_of(dir: &Path, source_id: &str) -> Result<Vec<Line>> {
+    let Some(machine) = Transcript::open(dir, source_id)? else {
+        return Ok(Vec::new());
+    };
+    let reviewed = Reviewed::open(dir, source_id)?;
+    lines(&machine, reviewed.as_ref(), &Case::open(dir)?.speakers)
+}
+
+/// Makes one change to the reviewer's lines of a source and saves it. `f` is
+/// given every line, touched or not, and may alter the list.
+fn change(
+    dir: &Path,
+    source_id: &str,
+    f: impl FnOnce(&Words, &mut Vec<Kept>, &Case) -> Result<()>,
+) -> Result<Vec<Line>> {
+    let case = Case::open(dir)?;
+    let machine = Transcript::open(dir, source_id)?
+        .ok_or_else(|| Error::BadCase(format!("{source_id} has no transcript")))?;
+    let words = Words::of(&machine);
+    let before = match Reviewed::open(dir, source_id)? {
+        Some(reviewed) if reviewed.is_on(&machine) => reviewed.lines,
+        // Made on top of a transcript that has since been made again.
+        Some(_) => {
+            set_aside(dir, source_id)?;
+            Vec::new()
+        }
+        None => Vec::new(),
+    };
+    let mut all = words.whole(&before)?;
+    f(&words, &mut all, &case)?;
+
+    let kept: Vec<Kept> = all.into_iter().filter(|l| !words.untouched(l)).collect();
+    // Checked before it is written, as a file that came from disk is.
+    let shown = words
+        .whole(&kept)?
+        .iter()
+        .map(|line| words.line(line, &case.speakers))
+        .collect();
+    if kept.is_empty() {
+        remove_if_present(&Reviewed::path(dir, source_id))?;
+    } else if kept != before {
+        Reviewed {
+            schema_version: SCHEMA_VERSION,
+            source_id: source_id.to_string(),
+            sha256: machine.sha256.clone(),
+            model: machine.model.clone(),
+            language: machine.language.clone(),
+            lines: kept,
+        }
+        .save(dir)?;
+    }
+    Ok(shown)
+}
+
+/// Where the line that begins with word `first` is in `all`.
+fn find(all: &[Kept], first: usize) -> Result<usize> {
+    all.iter()
+        .position(|l| l.first == first)
+        .ok_or_else(|| Error::BadCase(format!("no line begins at word {first}")))
+}
+
+/// Corrects the text of the line that begins with word `first`. With `None`,
+/// empty text, or the machine's own text, the machine's stands again.
+pub fn set_text(
+    dir: &Path,
+    source_id: &str,
+    first: usize,
+    text: Option<&str>,
+) -> Result<Vec<Line>> {
+    change(dir, source_id, |words, all, _| {
+        let at = find(all, first)?;
+        let line = &mut all[at];
+        line.text = text.and_then(|t| words.corrected(line.first, line.end, t));
+        Ok(())
+    })
+}
+
+/// Labels each line that begins with one of `firsts` as said by `speaker`,
+/// an id from the case, or with `None` takes the label off.
+pub fn set_speaker(
+    dir: &Path,
+    source_id: &str,
+    firsts: &[usize],
+    speaker: Option<&str>,
+) -> Result<Vec<Line>> {
+    change(dir, source_id, |_, all, case| {
+        if let Some(id) = speaker.filter(|id| !case.speakers.iter().any(|s| s.id == *id)) {
+            return Err(Error::BadCase(format!("no speaker with id {id}")));
+        }
+        for &first in firsts {
+            let at = find(all, first)?;
+            all[at].speaker = speaker.map(str::to_string);
+        }
+        Ok(())
+    })
+}
+
+/// Splits the line that begins with word `first` in two, the second starting
+/// with word `before` of the line as shown (see [`Line::words`]).
+///
+/// A line whose text is the machine's is cut at exactly that word. One the
+/// reviewer has rewritten no longer matches the machine's words one for one,
+/// so it is cut at the machine word the same share of the way through, and
+/// each half keeps its part of the reviewer's text.
+pub fn split(dir: &Path, source_id: &str, first: usize, before: usize) -> Result<Vec<Line>> {
+    change(dir, source_id, |words, all, _| {
+        let at = find(all, first)?;
+        let line = all[at].clone();
+        let timed = line.end - line.first;
+        if timed < 2 {
+            return Err(Error::BadCase(
+                "a line of one timed word cannot be split".to_string(),
+            ));
+        }
+        let outside = || Error::BadCase(format!("the line cannot be split before word {before}"));
+        let (cut, texts) = match &line.text {
+            None => {
+                if before == 0 || before >= timed {
+                    return Err(outside());
+                }
+                (line.first + before, None)
+            }
+            Some(text) => {
+                let shown: Vec<&str> = text.split_whitespace().collect();
+                if before == 0 || before >= shown.len() {
+                    return Err(outside());
+                }
+                let share = (before * timed) as f64 / shown.len() as f64;
+                let cut = line.first + (share.round() as usize).clamp(1, timed - 1);
+                let halves = (shown[..before].join(" "), shown[before..].join(" "));
+                (cut, Some(halves))
+            }
+        };
+        let text_of =
+            |first, end, text: Option<&String>| text.and_then(|t| words.corrected(first, end, t));
+        let halves = [
+            Kept {
+                first: line.first,
+                end: cut,
+                text: text_of(line.first, cut, texts.as_ref().map(|t| &t.0)),
+                speaker: line.speaker.clone(),
+            },
+            Kept {
+                first: cut,
+                end: line.end,
+                text: text_of(cut, line.end, texts.as_ref().map(|t| &t.1)),
+                speaker: line.speaker,
+            },
+        ];
+        all.splice(at..=at, halves);
+        Ok(())
+    })
+}
+
+/// Joins the line that begins with word `first` to the one after it. The
+/// joined line is the first one's speaker's, or the second's if the first
+/// had none.
+pub fn merge(dir: &Path, source_id: &str, first: usize) -> Result<Vec<Line>> {
+    change(dir, source_id, |words, all, _| {
+        let at = find(all, first)?;
+        if at + 1 == all.len() {
+            return Err(Error::BadCase(
+                "there is no line after this one".to_string(),
+            ));
+        }
+        let (a, b) = (all[at].clone(), all[at + 1].clone());
+        let text = (a.text.is_some() || b.text.is_some()).then(|| {
+            let shown = |l: &Kept| l.text.clone().unwrap_or_else(|| words.text(l.first, l.end));
+            format!("{} {}", shown(&a), shown(&b))
+        });
+        let joined = Kept {
+            first: a.first,
+            end: b.end,
+            text: text.and_then(|t| words.corrected(a.first, b.end, &t)),
+            speaker: a.speaker.or(b.speaker),
+        };
+        all.splice(at..=at + 1, [joined]);
+        Ok(())
+    })
+}

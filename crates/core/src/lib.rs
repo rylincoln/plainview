@@ -9,6 +9,7 @@ pub mod fingerprint;
 pub mod media;
 pub mod pipeline;
 pub mod playback;
+pub mod review;
 pub mod sync;
 pub mod transcript;
 pub mod wav;

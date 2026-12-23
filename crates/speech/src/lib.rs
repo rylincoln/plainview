@@ -5,16 +5,12 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use plainview_core::transcript::{Heard, Segment, Transcriber, Word};
+use plainview_core::transcript::{written_with_spaces, Heard, Segment, Transcriber, Word};
 use plainview_core::{Error, Result, SR};
 use whisper_rs::{
     DtwMode, DtwModelPreset, DtwParameters, FullParams, SamplingStrategy, WhisperContext,
     WhisperContextParameters,
 };
-
-/// Languages written without spaces between words. For these every piece the
-/// model gives is taken as a word of its own.
-const UNSPACED: [&str; 6] = ["zh", "ja", "th", "lo", "my", "yue"];
 
 /// The model hears half a minute at a time, so that is the longest stretch
 /// it is given; a cut is looked for in the last third of it.
@@ -148,7 +144,7 @@ impl Transcriber for Whisper {
         cancel: &AtomicBool,
     ) -> Result<Heard> {
         let language = language.unwrap_or("en");
-        let spaced = !UNSPACED.contains(&language);
+        let spaced = written_with_spaces(language);
         let (end_of_text, first_time) = (self.context.token_eot(), self.context.token_beg());
         let mut state = self
             .context
