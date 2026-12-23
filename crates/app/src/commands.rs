@@ -6,13 +6,24 @@ use std::path::PathBuf;
 use tauri::ipc::Invoke;
 use tauri::{App, AppHandle, Emitter, Manager, State};
 
-use crate::session::{CaseView, ClockReading, ImportEvent, RecentView, Res, SelfTestSet, Session};
+use plainview_core::transcript::{Transcriber, Transcript};
+use plainview_speech::Whisper;
+
+use crate::models::ModelView;
+use crate::session::{
+    CaseView, ClockReading, ImportEvent, RecentView, Res, SelfTestSet, Session, SpeechEvent,
+    SpeechView,
+};
 use crate::store::{Settings, Store};
 
 /// The event that carries an [`ImportEvent`] to the window.
 const IMPORT_EVENT: &str = "import";
 /// The event that carries a playback copy's progress, from 0 to 1.
 const COPY_EVENT: &str = "copy";
+/// The event that carries a [`SpeechEvent`] to the window.
+const SPEECH_EVENT: &str = "speech";
+/// The event that carries a model download's progress, in bytes.
+const DOWNLOAD_EVENT: &str = "download";
 /// Given on the command line, it runs the playback self-test, prints the
 /// report and quits.
 const SELF_TEST_FLAG: &str = "--self-test";
@@ -56,6 +67,16 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         set_ffmpeg_dir,
         make_playback_copy,
         drop_playback_copy,
+        set_language,
+        start_transcription,
+        stop_transcription,
+        transcription,
+        transcript,
+        drop_transcript,
+        models,
+        download_model,
+        cancel_download,
+        set_model,
         self_test_set,
         self_test_only,
         self_test_done,
@@ -210,6 +231,84 @@ fn make_playback_copy(
 #[tauri::command(async)]
 fn drop_playback_copy(app: AppHandle, session: State<Session>, id: String) -> Res<CaseView> {
     allow(&app, session.drop_playback_copy(&id)?)
+}
+
+#[tauri::command(async)]
+fn set_language(
+    app: AppHandle,
+    session: State<Session>,
+    language: Option<String>,
+) -> Res<CaseView> {
+    allow(&app, session.set_language(language)?)
+}
+
+/// Starts transcribing the open case with the model `model`, which must
+/// already be on this computer.
+#[tauri::command(async)]
+fn start_transcription(app: AppHandle, session: State<Session>, model: String) -> Res<()> {
+    let path = session.model_path(&model)?;
+    session.start_transcription(
+        Box::new(move || Whisper::load(&path).map(|w| Box::new(w) as Box<dyn Transcriber>)),
+        move |event: SpeechEvent| {
+            // If the window has gone there is nobody to tell.
+            let _ = app.emit(SPEECH_EVENT, event);
+        },
+    )
+}
+
+#[tauri::command(async)]
+fn stop_transcription(session: State<Session>) {
+    session.stop_transcription();
+}
+
+#[tauri::command(async)]
+fn transcription(session: State<Session>) -> Res<SpeechView> {
+    session.transcription()
+}
+
+#[tauri::command(async)]
+fn transcript(session: State<Session>, id: String) -> Res<Option<Transcript>> {
+    session.transcript(&id)
+}
+
+#[tauri::command(async)]
+fn drop_transcript(session: State<Session>, id: String) -> Res<SpeechView> {
+    session.drop_transcript(&id)
+}
+
+#[tauri::command(async)]
+fn models(session: State<Session>) -> Vec<ModelView> {
+    session.models()
+}
+
+#[derive(Clone, serde::Serialize)]
+struct DownloadProgress<'a> {
+    id: &'a str,
+    bytes: u64,
+}
+
+/// Fetches a speech model. This is the app's one use of the network, and it
+/// happens only when the user asks for it here.
+#[tauri::command(async)]
+fn download_model(app: AppHandle, session: State<Session>, id: String) -> Res<Vec<ModelView>> {
+    let mut last = std::time::Instant::now();
+    let mut report = |bytes: u64| {
+        if bytes == 0 || last.elapsed().as_millis() >= 200 {
+            last = std::time::Instant::now();
+            let _ = app.emit(DOWNLOAD_EVENT, DownloadProgress { id: &id, bytes });
+        }
+    };
+    session.download_model(&id, &mut report)
+}
+
+#[tauri::command(async)]
+fn cancel_download(session: State<Session>) {
+    session.cancel_download();
+}
+
+#[tauri::command(async)]
+fn set_model(session: State<Session>, id: Option<String>) -> Res<Settings> {
+    session.set_model(id)
 }
 
 #[tauri::command(async)]

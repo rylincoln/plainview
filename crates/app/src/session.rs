@@ -15,9 +15,13 @@ use plainview_core::pipeline::{
     Progress, Stage,
 };
 use plainview_core::playback::{make_test_clip, pick_encoder, TestClip};
+use plainview_core::transcript::{
+    hear, keep, next_job, progress_of, TrackProgress, Transcriber, Transcript,
+};
 use plainview_core::Error;
 use serde::{Deserialize, Serialize};
 
+use crate::models::{self, Model, ModelView};
 use crate::store::{Recent, Settings, Store};
 
 /// What a command answers: a value, or a message to show.
@@ -87,6 +91,43 @@ pub enum ImportEvent {
     },
 }
 
+/// How far the transcripts of the open case have come.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SpeechView {
+    /// Whether transcription is running for this case.
+    pub running: bool,
+    /// One entry for each audio track.
+    pub tracks: Vec<TrackProgress>,
+}
+
+/// What transcription reports while it runs and as it ends.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SpeechEvent {
+    /// The model is being loaded, which can take some seconds.
+    Loading,
+    /// Another piece of the transcript of `source_id` has been saved.
+    Progress {
+        source_id: String,
+        tracks: Vec<TrackProgress>,
+    },
+    Finished {
+        tracks: Vec<TrackProgress>,
+    },
+    Stopped,
+    Failed {
+        message: String,
+    },
+}
+
+/// Makes the model that will transcribe; run on the transcribing thread,
+/// since loading one takes a while.
+pub type LoadModel = Box<dyn FnOnce() -> plainview_core::Result<Box<dyn Transcriber>> + Send>;
+
+/// While the case cannot be written to, or has no sync to go by,
+/// transcription looks again this often.
+const SPEECH_WAIT: Duration = Duration::from_millis(200);
+
 /// The generated clips of the playback self-test.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SelfTestSet {
@@ -123,6 +164,11 @@ struct State {
     /// stays until the work has really ended, so that no two ever write one
     /// case.
     import: Option<(PathBuf, Arc<AtomicBool>)>,
+    /// The case being transcribed and the flag that stops it. Transcription
+    /// runs beside other work and takes the claim only to save each piece.
+    speech: Option<(PathBuf, Arc<AtomicBool>)>,
+    /// The model being fetched and the flag that stops it.
+    download: Option<(&'static str, Arc<AtomicBool>)>,
 }
 
 /// The sole right to change the open case, held for as long as this lives.
@@ -213,8 +259,8 @@ impl Session {
     /// Closes the open case, stopping its import.
     pub fn close(&self) {
         let mut state = self.state();
-        if let (Some(open), Some((dir, cancel))) = (&state.open, &state.import) {
-            if open == dir {
+        for (dir, cancel) in state.import.iter().chain(&state.speech) {
+            if state.open.as_ref() == Some(dir) {
                 cancel.store(true, Ordering::Relaxed);
             }
         }
@@ -350,6 +396,186 @@ impl Session {
         self.view_after(claim)
     }
 
+    /// Says which language is spoken in the open case, or with `None` leaves
+    /// it to be worked out. Transcripts already finished stay as they are.
+    pub fn set_language(&self, language: Option<String>) -> Res<CaseView> {
+        self.change(|case| case.set_language(language.as_deref()))
+    }
+
+    /// Transcribes the open case in the background with the model that
+    /// `load` makes, carrying on from whatever is already done. `emit` is
+    /// called from that thread, last of all with how it ended.
+    pub fn start_transcription(
+        &self,
+        load: LoadModel,
+        emit: impl Fn(SpeechEvent) + Send + 'static,
+    ) -> Res<()> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let dir = {
+            let mut state = self.state();
+            let dir = state.open.clone().ok_or("No case is open.")?;
+            if state.speech.is_some() {
+                return Err("Transcription is already running.".to_string());
+            }
+            state.speech = Some((dir.clone(), cancel.clone()));
+            dir
+        };
+        let session = self.clone();
+        thread::spawn(move || {
+            emit(SpeechEvent::Loading);
+            let outcome = load()
+                .and_then(|mut model| session.transcribe(&dir, model.as_mut(), &cancel, &emit));
+            session.state().speech = None;
+            emit(match outcome {
+                Ok(()) => match progress_of(&dir) {
+                    Ok(tracks) => SpeechEvent::Finished { tracks },
+                    Err(e) => SpeechEvent::Failed {
+                        message: message(e),
+                    },
+                },
+                Err(Error::Cancelled) => SpeechEvent::Stopped,
+                Err(e) => SpeechEvent::Failed {
+                    message: message(e),
+                },
+            });
+        });
+        Ok(())
+    }
+
+    /// Asks the running transcription to stop. What it has saved stays.
+    pub fn stop_transcription(&self) {
+        if let Some((_, cancel)) = &self.state().speech {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// How far the open case's transcripts have come.
+    pub fn transcription(&self) -> Res<SpeechView> {
+        let state = self.state();
+        let dir = state.open.clone().ok_or("No case is open.")?;
+        let running = matches!(&state.speech, Some((d, _)) if *d == dir);
+        drop(state);
+        Ok(SpeechView {
+            running,
+            tracks: progress_of(&dir).map_err(message)?,
+        })
+    }
+
+    /// The machine transcript of a video of the open case, as far as it has
+    /// come; `None` if it has not been started.
+    pub fn transcript(&self, id: &str) -> Res<Option<Transcript>> {
+        let dir = self.state().open.clone().ok_or("No case is open.")?;
+        Transcript::open(&dir, id).map_err(message)
+    }
+
+    /// Deletes a video's machine transcript, so that it is made afresh.
+    pub fn drop_transcript(&self, id: &str) -> Res<SpeechView> {
+        let claim = self.claim()?;
+        Transcript::remove(&claim.dir, id).map_err(message)?;
+        drop(claim);
+        self.transcription()
+    }
+
+    /// One piece after another until every track is done.
+    fn transcribe(
+        &self,
+        dir: &Path,
+        model: &mut dyn Transcriber,
+        cancel: &Arc<AtomicBool>,
+        emit: &dyn Fn(SpeechEvent),
+    ) -> plainview_core::Result<()> {
+        let name = model.model().to_string();
+        let stopped =
+            || cancel.load(Ordering::Relaxed) || self.state().open.as_deref() != Some(dir);
+        loop {
+            if stopped() {
+                return Err(Error::Cancelled);
+            }
+            // A case being lined up again has no tracks to go by for now.
+            if Case::open(dir)?.sync.is_none() {
+                thread::sleep(SPEECH_WAIT);
+                continue;
+            }
+            let Some(job) = next_job(dir, &name)? else {
+                return Ok(());
+            };
+            let heard = hear(dir, &job, model, cancel)?;
+            // Saved under the claim, so that it cannot cross a change to the
+            // case; if something else holds it, this waits its turn.
+            let claim = loop {
+                if stopped() {
+                    return Err(Error::Cancelled);
+                }
+                match self.claim() {
+                    Ok(claim) if claim.dir == dir => break claim,
+                    _ => thread::sleep(SPEECH_WAIT),
+                }
+            };
+            let kept = keep(dir, &job, heard, &name);
+            drop(claim);
+            if kept? {
+                emit(SpeechEvent::Progress {
+                    source_id: job.source_id,
+                    tracks: progress_of(dir)?,
+                });
+            }
+        }
+    }
+
+    /// The speech models and whether each is on this computer.
+    pub fn models(&self) -> Vec<ModelView> {
+        models::list(self.store.dir())
+    }
+
+    /// Where the model `id` is kept, if it is on this computer.
+    pub fn model_path(&self, id: &str) -> Res<PathBuf> {
+        let model = Model::find(id).ok_or("There is no such model.")?;
+        let path = model.path(self.store.dir());
+        if !path.is_file() {
+            return Err("That model has not been downloaded.".to_string());
+        }
+        Ok(path)
+    }
+
+    /// Fetches the model `id`, calling `progress` with the bytes had so far.
+    /// One download runs at a time; [`Session::cancel_download`] stops it.
+    pub fn download_model(&self, id: &str, progress: &mut dyn FnMut(u64)) -> Res<Vec<ModelView>> {
+        let model = Model::find(id).ok_or("There is no such model.")?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut state = self.state();
+            if state.download.is_some() {
+                return Err("A model is already being downloaded.".to_string());
+            }
+            state.download = Some((model.id, cancel.clone()));
+        }
+        let outcome = models::download(model, self.store.dir(), progress, &cancel);
+        self.state().download = None;
+        outcome?;
+        Ok(self.models())
+    }
+
+    pub fn cancel_download(&self) {
+        if let Some((_, cancel)) = &self.state().download {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Remembers which model to transcribe with.
+    pub fn set_model(&self, id: Option<String>) -> Res<Settings> {
+        if let Some(id) = &id {
+            Model::find(id).ok_or("There is no such model.")?;
+        }
+        let settings = Settings {
+            model: id,
+            ..self.store.settings()
+        };
+        self.store
+            .save_settings(&settings)
+            .map_err(|e| e.to_string())?;
+        Ok(settings)
+    }
+
     /// The clips of the playback self-test, generated on first use and kept
     /// with the app's own files.
     pub fn self_test_set(&self) -> Res<SelfTestSet> {
@@ -392,7 +618,10 @@ impl Session {
     /// kept only if both can then be found.
     pub fn set_ffmpeg_dir(&self, dir: Option<PathBuf>) -> Res<Settings> {
         Tools::locate(dir.as_deref()).map_err(tools_message)?;
-        let settings = Settings { ffmpeg_dir: dir };
+        let settings = Settings {
+            ffmpeg_dir: dir,
+            ..self.store.settings()
+        };
         self.store
             .save_settings(&settings)
             .map_err(|e| e.to_string())?;

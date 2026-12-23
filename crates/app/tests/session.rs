@@ -7,9 +7,12 @@ use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
 
 use common::{make_media, noise, AudioKind, MediaSpec};
-use plainview_app::session::{CaseView, ClockReading, ImportEvent, Session};
+use plainview_app::session::{CaseView, ClockReading, ImportEvent, Session, SpeechEvent};
 use plainview_app::store::Store;
+use plainview_core::transcript::{Heard, Segment, Transcriber, Word};
 use plainview_core::wav;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use tempfile::{tempdir, TempDir};
 
 struct Setup {
@@ -338,4 +341,164 @@ fn ffmpeg_folder_setting_is_kept() {
     assert_eq!(settings.ffmpeg_dir.as_deref(), Some(dir));
     assert_eq!(s.session.settings(), settings);
     assert_eq!(s.session.set_ffmpeg_dir(None).unwrap().ffmpeg_dir, None);
+}
+
+/// Hears one word in every piece, after waiting for `go` if it is given.
+struct OneWord {
+    go: Option<Receiver<()>>,
+}
+
+impl Transcriber for OneWord {
+    fn model(&self) -> &str {
+        "fake"
+    }
+
+    fn hear(
+        &mut self,
+        samples: &[i16],
+        language: Option<&str>,
+        cancel: &Arc<AtomicBool>,
+    ) -> plainview_core::Result<Heard> {
+        if let Some(go) = &self.go {
+            let _ = go.recv_timeout(Duration::from_secs(60));
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(plainview_core::Error::Cancelled);
+        }
+        let end_s = samples.len() as f64 / 16_000.0;
+        let word = Word {
+            text: "word".to_string(),
+            start_s: 0.0,
+            end_s,
+            p: 0.9,
+        };
+        Ok(Heard {
+            language: language.unwrap_or("en").to_string(),
+            segments: vec![Segment {
+                start_s: 0.0,
+                end_s,
+                text: "word".to_string(),
+                confidence: 0.9,
+                words: vec![word],
+            }],
+        })
+    }
+}
+
+/// Starts transcribing with a model that waits for `go`, if given.
+fn transcribe(session: &Session, go: Option<Receiver<()>>) -> Receiver<SpeechEvent> {
+    let (send, events) = channel();
+    session
+        .start_transcription(
+            Box::new(move || Ok(Box::new(OneWord { go }) as Box<dyn Transcriber>)),
+            move |event| {
+                let _ = send.send(event);
+            },
+        )
+        .unwrap();
+    events
+}
+
+fn speech_end(events: &Receiver<SpeechEvent>) -> SpeechEvent {
+    loop {
+        let event = events.recv_timeout(Duration::from_secs(120)).unwrap();
+        if !matches!(event, SpeechEvent::Loading | SpeechEvent::Progress { .. }) {
+            return event;
+        }
+    }
+}
+
+#[test]
+fn transcription_runs_beside_other_work_and_reports_each_piece() {
+    let setup = Setup::new();
+    let session = &setup.session;
+    setup.imported();
+    // The two clips are one event heard twice, so there is one track.
+    assert_eq!(session.transcription().unwrap().tracks.len(), 1);
+    assert!(session.transcript("a").unwrap().is_none());
+
+    let (go, wait) = channel();
+    let events = transcribe(session, Some(wait));
+    assert!(session.transcription().unwrap().running);
+    assert!(session
+        .start_transcription(Box::new(|| unreachable!()), |_| {})
+        .is_err());
+    // The case can still be changed while the model is at work.
+    session.set_language(Some("en".to_string())).unwrap();
+    go.send(()).unwrap();
+
+    let SpeechEvent::Finished { tracks } = speech_end(&events) else {
+        panic!("transcription did not finish");
+    };
+    assert!(tracks[0].complete);
+    let view = session.transcription().unwrap();
+    assert!(!view.running && view.tracks[0].complete);
+    let id = &view.tracks[0].source_id;
+    let transcript = session.transcript(id).unwrap().unwrap();
+    assert_eq!(transcript.segments[0].text, "word");
+    assert_eq!(transcript.language, "en");
+
+    // Done again from nothing once the transcript is dropped.
+    assert!(!session.drop_transcript(id).unwrap().tracks[0].complete);
+    assert!(matches!(
+        speech_end(&transcribe(session, None)),
+        SpeechEvent::Finished { .. }
+    ));
+}
+
+#[test]
+fn transcription_stops_when_asked_or_when_the_case_is_closed() {
+    let setup = Setup::new();
+    let session = &setup.session;
+    setup.imported();
+
+    let (go, wait) = channel();
+    let events = transcribe(session, Some(wait));
+    session.stop_transcription();
+    go.send(()).unwrap();
+    assert_eq!(speech_end(&events), SpeechEvent::Stopped);
+    assert!(session.transcript("a").unwrap().is_none());
+
+    let (go, wait) = channel();
+    let events = transcribe(session, Some(wait));
+    session.close();
+    go.send(()).unwrap();
+    assert_eq!(speech_end(&events), SpeechEvent::Stopped);
+}
+
+#[test]
+fn a_model_that_cannot_be_loaded_says_why() {
+    let setup = Setup::new();
+    let session = &setup.session;
+    session.create(&setup.case_dir(), "Test").unwrap();
+    let (send, events) = channel();
+    session
+        .start_transcription(
+            Box::new(|| {
+                Err(plainview_core::Error::ToolFailed {
+                    tool: "whisper",
+                    detail: "bad file".to_string(),
+                })
+            }),
+            move |event| {
+                let _ = send.send(event);
+            },
+        )
+        .unwrap();
+    let SpeechEvent::Failed { message } = speech_end(&events) else {
+        panic!("loading should have failed");
+    };
+    assert!(message.contains("bad file"), "{message}");
+    assert!(!session.transcription().unwrap().running);
+}
+
+#[test]
+fn the_chosen_model_is_kept_and_must_be_one_on_offer() {
+    let setup = Setup::new();
+    let session = &setup.session;
+    assert!(session.set_model(Some("other".to_string())).is_err());
+    session.set_model(Some("fast".to_string())).unwrap();
+    assert_eq!(session.settings().model.as_deref(), Some("fast"));
+    assert!(session.model_path("fast").is_err());
+    assert!(session.models().iter().all(|m| !m.present));
 }

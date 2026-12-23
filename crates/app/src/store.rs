@@ -24,6 +24,9 @@ pub struct Settings {
     /// Where to look for ffmpeg and ffprobe before `PATH`.
     #[serde(default)]
     pub ffmpeg_dir: Option<PathBuf>,
+    /// The speech model to transcribe with: one of the ids in `models`.
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 /// The folder holding the app's own files.
