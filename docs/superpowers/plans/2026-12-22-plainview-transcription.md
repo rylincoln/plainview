@@ -44,3 +44,29 @@ The spec's order of work says to prove video on Windows and Linux in stage 2 "be
 
 - Plan 3 is built with the plan 2 acceptance still open; that acceptance must be closed before plan 6.
 - Models are downloaded from the whisper.cpp project's files on Hugging Face, pinned to one revision.
+
+## Amendments made during execution
+
+These override the text above.
+
+- **Word times come from whisper.cpp's DTW alignment** (task 4 said token timestamps). The ordinary token times ran seconds early after a pause. An aligned time is taken as the moment a piece of text ends; `segment_of` in `crates/speech/src/lib.rs` has the rule. A model file whose name matches none of whisper.cpp's alignment presets falls back to the ordinary times.
+- **The model is given one stretch of at most 30 s per call**, cut by the adapter at a quiet moment (`windows`). Two faults forced this. Left to move through a five-minute piece itself, the model fed on its own earlier text and repeated one line for minutes. And whisper.cpp aborts the whole program (an assertion in its alignment's median filter) whenever the model moves on by less than 0.16 s, which no setting prevents; with one stretch per call and `single_segment` that path cannot be reached. Lines are divided at the model's own time marks (`lines_of`).
+- **Repeated lines** (`without_loops`): a line given three or more times running, faster than six words a second, is kept once; slower runs are kept whole; either way the lines are given a confidence of at most 0.3 so that the viewer marks them. Lines of punctuation alone are dropped.
+- **The language is judged from the five loudest half minutes of the whole recording** (task 4 said the first piece), by adding up what the model thinks of each. A recording that opens with silence or noise was otherwise called Welsh. `Transcriber::languages` is the seam; a language set for the case skips this.
+- **whisper-rs's safe abort callback is not used**: it hands whisper.cpp a pointer of the wrong type, which stopped runs at random. The adapter sets the raw callback itself.
+- **Task 6 is done differently.** There is no ten-second trial. The suggested model follows from the hardware (the larger one on Apple Silicon or with twelve or more cores), and the time left is worked out from the progress of the run itself.
+- **Downloads use the system's TLS** (`ureq` with `native-tls`), so no second TLS library is built.
+- **The front end's panel file is `TranscriptPanel.tsx`**: `Transcript.tsx` would differ from `transcript.ts` only by case, which macOS and Windows cannot tell apart.
+
+### Checked
+
+- macOS, Apple Silicon, from the command line: four recordings (three audio tracks, 246 minutes) transcribed with both models; killed part-way and resumed; `case.json` unchanged by it. The larger model took about 7 minutes, the smaller under 4.
+- Against the proof of concept's transcripts, by word counts and line times only: the larger model has 94%, 87% and 97% of its words on the three tracks, and of the lines matched nine in ten start within a second of the proof of concept's.
+- The real-model test (`crates/speech/tests/real.rs`) and the real download test pass locally.
+
+### Not yet checked
+
+- The transcript panel, the model dialog and transcription started from the window have not been looked at on screen on any system.
+- Windows and Linux: built and tested in CI with fake transcribers only. No model has been run there, and speed on a CPU alone is unmeasured.
+- No transcript has been checked against what was actually said, only against another machine transcript.
+- A run of repeats that crosses from one five-minute piece into the next is not caught.
