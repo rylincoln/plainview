@@ -4,13 +4,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Plainview will be a local desktop app (Tauri 2, Rust core, React front end) for reviewing police recordings of one encounter from several cameras: synced playback, transcripts, flags, exports. Stage 1 of 6 is done: a Rust core library that fingerprints videos, decodes their audio and places every camera on one shared timeline, plus a command-line harness for acceptance checks. Stage 2 (app shell and synced viewer) is built but not yet checked by hand; see "Not yet checked" in its plan. Stages 3 (transcription), 4 (correcting transcripts and labelling speakers) and 5 (flags and exports) are built on top of it; installers and releases are stage 6.
+Plainview will be a local desktop app (Tauri 2, Rust core, React front end) for reviewing police recordings of one encounter from several cameras: synced playback, transcripts, flags, exports. Stage 1 of 6 is done: a Rust core library that fingerprints videos, decodes their audio and places every camera on one shared timeline, plus a command-line harness for acceptance checks. Stage 2 (app shell and synced viewer) is built but not yet checked by hand; see "Not yet checked" in its plan. Stages 3 (transcription), 4 (correcting transcripts and labelling speakers), 5 (flags and exports) and 6 (installers and release automation) are built on top of it. No version has been released: pushing a tag or publishing a release is the owner's act.
 
 - Spec for the whole app: `docs/superpowers/specs/2026-12-22-footage-review-desktop-app-design.md`. Read it before adding a stage or making a product decision; its anti-goals and "order of work" bind later stages.
 - Plan for stage 2: `docs/superpowers/plans/2026-12-22-plainview-app-shell-viewer.md`.
 - Plan for stage 3: `docs/superpowers/plans/2026-12-22-plainview-transcription.md`.
 - Plan for stage 4: `docs/superpowers/plans/2026-12-23-plainview-transcript-editing.md`.
 - Plan for stage 5: `docs/superpowers/plans/2026-12-23-plainview-flags-exports.md`.
+- Plan for stage 6: `docs/superpowers/plans/2026-12-23-plainview-installers.md`.
 - Plan for the core: `docs/superpowers/plans/2026-12-22-plainview-core-sync.md`. Read it before changing sync, track grouping, decode or case storage.
 - In every plan the section "Amendments made during execution" overrides the text above it and lists known limits.
 
@@ -41,6 +42,8 @@ cargo run --release -p plainview-cli -- compare --case <case-dir> --reference <s
 
 CI runs all of these except the `cargo run` lines and `pnpm tauri dev` on Linux and Windows. macOS is not in CI: run them locally on macOS before merging. Paths and process handling must work on all three.
 
+The `release` workflow is separate: it runs on a `v*` tag, by hand, and on a push that changes it or `scripts/`, and builds installers on Linux, Windows and both kinds of Mac. README, "Making a release", has the steps.
+
 ## Architecture
 
 Cargo workspace of four crates: `plainview-core` (library, no UI dependency), `plainview-speech` (the whisper.cpp adapter, and the only crate that links it), `plainview-cli` (thin binary over the core) and `plainview-app` (`crates/app`, the Tauri 2 shell: commands over the core, no logic of its own). The front end is React + TypeScript + Vite: `package.json` and `vite.config.ts` sit at the repo root so the Tauri CLI finds `crates/app/tauri.conf.json`, and the sources are in `ui/`.
@@ -69,6 +72,10 @@ A flag (`case.json`) is a position in one source's own file, never a timeline ti
 
 `export` builds each document once as rows of at most 84 characters (`export::document`); the text file is those rows and `pdf::render` pages the same rows in the fixed-width faces every PDF reader has, so nothing is embedded or measured. That is why a PDF is refused for any character outside Windows-1252, never approximated. Every export names all originals with their fingerprints and gives each time as a position in a named file. `export` refuses to write onto a source or inside the case folder. The app's name and version are passed in (`Stamp`), which keeps the name out of the core.
 
+### Installers
+
+`crates/app/tauri.release.conf.json` is merged over `tauri.conf.json` only for a release build (`pnpm tauri build --config ...`); the base file keeps bundling off, so tests and `--no-bundle` builds need nothing extra. ffmpeg and ffprobe travel as a resource folder, `ffmpeg/bin` (with `ffmpeg/lib` on Linux), not as Tauri "sidecars", which a `.deb` would install as `/usr/bin/ffmpeg`. `scripts/fetch-ffmpeg.mjs` (Windows, Linux) and `scripts/build-ffmpeg-macos.sh` put them in `crates/app/ffmpeg/`, which git ignores; both pin what they take by SHA-256. Programs are looked for in the folder from Settings, then the bundled one, then `PATH` (`Session::tools`). An installed app started with `--tools-report <file>` writes which ones it would use and quits; the release workflow checks every installer that way.
+
 ### App
 
 - `crates/app/src/session.rs` holds all app logic (open case, the one running import, recent cases, settings) and has no Tauri dependency, so `crates/app/tests/session.rs` tests it without a window. Every change to a case, long or short, is made under a `Claim` (`Session::claim`), which is what keeps two writers off one `case.json`. `commands.rs` is a thin Tauri layer over it whose only own work is granting the web view access to the open case's videos. Long work runs on a thread and reports through the `import` and `copy` events.
@@ -87,10 +94,10 @@ Tests are integration tests, one file per module in `crates/core/tests/`, with s
 
 - **Synthetic data only.** No real footage, audio, transcripts, file names or people's names from any real case in the repo, tests, fixtures, commit messages or docs. The acceptance check against the owner's recordings runs locally through `plainview-cli compare`; its inputs and outputs stay outside the repo.
 - **Sources are read-only.** The core never writes to, renames or moves a source video, and refuses a source inside the case folder.
-- **No network access**, with one exception: `crates/app/src/models.rs` downloads a speech model when the user asks for one. Nothing else in the core or the app may open a connection, and no video, audio or transcript is ever sent anywhere.
+- **No network access**, with two exceptions, each only after the user has said yes: `crates/app/src/models.rs` downloads a speech model, and `crates/app/src/update.rs` asks GitHub for the latest release's version (nothing is sent but the request, and nothing is installed). Nothing else in the core or the app may open a connection, and no video, audio or transcript is ever sent anywhere.
 - **External programs get an argument list**, never a shell string.
 - **One source's decoded audio in memory at a time.**
-- **The name "Plainview"** appears only in crate names, the binary name, `crates/app/tauri.conf.json` (product name, window title, identifier) and `README.md` (it may still change before first release). Keep it out of code and messages.
+- **The name "Plainview"** appears only in crate names, the binary name, the `repository` address in `crates/app/Cargo.toml`, `crates/app/tauri.conf.json` (product name, window title, identifier) and `README.md` (it may still change before first release). Keep it out of code and messages.
 - Licence: Apache-2.0, the stock text with no copyright line; add none to `LICENSE` or as file headers.
 - Conventional commit messages (`feat:`, `fix:`, `test:`, `docs:`, `chore:`).
 - pnpm only, with the exact `packageManager` pin; any Node HTTP server script is prefixed with `cross-env NODE_OPTIONS=--max-http-header-size=65536`.

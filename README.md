@@ -11,12 +11,14 @@ cameras. It runs entirely on your own computer.
 - Exports transcripts and flagged moments as PDF, text or CSV, with every
   time given as a position in a named, fingerprinted original file.
 
-Your videos are never changed, moved or copied, and nothing is sent anywhere.
+Your videos are never changed, moved or copied, and none of your videos,
+sound or transcripts is ever sent anywhere.
 
 ## Status
 
-Early development, and not yet released. There are no installers: for now
-the app is built from source, as described below.
+Early development. No version has been released yet, so for now the app is
+built from source, as described below. Installers are made automatically
+when a version is tagged; see "Installers".
 
 - Everything listed above is built and covered by automated tests on Linux
   and Windows, and by the same tests run on macOS.
@@ -38,7 +40,8 @@ that matter with exact times.
 My own case was minor. Other people have far more riding on footage like
 this, and most of them are not programmers, so this is being released as free
 open-source software that runs entirely on your own computer. Your videos
-stay where they are, are never changed, and nothing is sent anywhere.
+stay where they are and are never changed, and none of your videos, sound or
+transcripts is ever sent anywhere.
 
 ## Running the tests
 
@@ -56,17 +59,28 @@ WebKitGTK development packages listed in `.github/workflows/ci.yml`.
     pnpm install
     pnpm tauri dev
 
-The app needs `ffmpeg` and `ffprobe`, either installed for the whole computer
-or in a folder chosen under Settings.
+Run from source like this, the app needs `ffmpeg` and `ffprobe`, either
+installed for the whole computer or in a folder chosen under Settings. An
+installed app brings its own.
+
+### When the app uses the internet
+
+Twice, and only when you have said it may:
+
+- to download a speech model, when you ask for one (see below);
+- to ask GitHub whether a newer version is out, each time it starts, if you
+  answered yes when it asked. It tells you when there is one and installs
+  nothing. The request carries the app's name and version and nothing about
+  you or your cases; GitHub sees your internet address, as any website does.
+  You can turn it off under Settings.
 
 ### Transcripts and the one download
 
 Transcribing needs a speech model, which is a large file (190 MB or 574 MB,
 your choice). The app downloads it once, when you ask it to, from the
 whisper.cpp project's files on Hugging Face, and checks it against a known
-checksum before using it. That download is the only time the app uses the
-internet. The transcribing itself runs on your computer: no video, sound or
-transcript is sent anywhere.
+checksum before using it. The transcribing itself runs on your computer: no
+video, sound or transcript is sent anywhere.
 
 A transcript is made by a machine and has mistakes in it, more so with wind,
 radios and people talking over each other. Lines the model was unsure of are
@@ -106,6 +120,61 @@ computer…"), or from a terminal:
 Keep the window in view while it runs. If you are trying the app on Windows or
 Linux, the printed report is the most useful thing to put in an issue: so far
 it has only been run on macOS.
+
+## Installers
+
+A version tag makes installers on GitHub Actions and gathers them in a draft
+release: a setup program for Windows 10 and 11, a disk image for Macs with
+Apple Silicon and one for Intel Macs, and a `.deb`, `.rpm` and AppImage for
+Linux. Each is built only after the whole test suite has passed on that
+system, and each installed app is started once to check that it finds the
+ffmpeg inside it. That is all a machine can check: whether video plays well
+on a given computer is for a person to see.
+
+The installers carry `ffmpeg` and `ffprobe`, so nothing else needs
+installing. They are separate programs under the LGPL; `THIRD-PARTY.md` says
+where each build comes from. On Windows 10 the setup program may download
+Microsoft's WebView2, which Windows 11 already has.
+
+**The installers are not signed**, because signing needs paid certificates
+the project does not have. So each system warns before running one:
+
+- **Windows:** "Windows protected your PC". Choose "More info", then "Run
+  anyway".
+- **macOS:** the first time you open the app it is refused. Open System
+  Settings, go to Privacy & Security, and choose "Open Anyway".
+- **Linux:** make the AppImage runnable first (`chmod +x`).
+
+Every release lists SHA-256 checksums of its files in `SHA256SUMS.txt`.
+
+### Making a release
+
+1. Set the new version in `crates/app/tauri.conf.json`, `package.json` and
+   each crate's `Cargo.toml`; `node scripts/check-version.mjs` checks that
+   they agree.
+2. Tag that commit `v<version>` and push the tag.
+3. When the `release` workflow has finished, read the draft release it made,
+   try an installer, and publish it.
+
+To try the release build without a tag, start the `release` workflow by hand
+from the Actions page; it also runs on any push that changes the workflow or
+`scripts/`. The installers are then attached to the run and no release is
+made. To build one on your own computer, fetch ffmpeg first
+(`node scripts/fetch-ffmpeg.mjs`, or `sh scripts/build-ffmpeg-macos.sh` on a
+Mac), then:
+
+    pnpm tauri build --config crates/app/tauri.release.conf.json
+
+To move to a newer ffmpeg, change the pinned build and checksums at the top
+of those two scripts.
+
+Signing on macOS is wired but has never been tried: the workflow passes
+Tauri's signing variables (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`,
+`APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`) from
+repository secrets of the same names when they exist. Expect the two ffmpeg
+programs inside the app to need signing too before Apple will notarize it.
+Windows signing is not wired, since how it is done depends on the kind of
+certificate.
 
 ## Command-line harness
 

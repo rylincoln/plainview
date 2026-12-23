@@ -6,7 +6,7 @@ export const text = {
   cases: {
     title: "Your cases",
     intro:
-      "A case holds the videos of one event. Your videos stay where they are and are never changed; nothing leaves this computer.",
+      "A case holds the videos of one event. Your videos stay where they are and are never changed, and none of it leaves this computer.",
     none: "No cases yet.",
     newCase: "New case",
     openOther: "Open a case folder…",

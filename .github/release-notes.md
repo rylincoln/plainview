@@ -6,6 +6,7 @@
 | Mac with Apple Silicon | the file ending in `_aarch64.dmg` |
 | Mac with an Intel processor | the file ending in `_x64.dmg` |
 | Linux, Debian or Ubuntu 22.04 and later | the file ending in `.deb` |
+| Linux, Fedora | the file ending in `.rpm` |
 | Other Linux | the file ending in `.AppImage` |
 
 **The installers are not signed**, so your system will warn you before it runs them:
