@@ -15,10 +15,8 @@ use plainview_core::pipeline::{
     Progress, Stage,
 };
 use plainview_core::playback::{make_test_clip, pick_encoder, TestClip};
-use plainview_core::review::forget as forget_transcript;
-use plainview_core::transcript::{
-    hear, keep, next_job, progress_of, TrackProgress, Transcriber, Transcript,
-};
+use plainview_core::review::{self, forget as forget_transcript, Line};
+use plainview_core::transcript::{hear, keep, next_job, progress_of, TrackProgress, Transcriber};
 use plainview_core::Error;
 use serde::{Deserialize, Serialize};
 
@@ -128,6 +126,10 @@ pub type LoadModel = Box<dyn FnOnce() -> plainview_core::Result<Box<dyn Transcri
 /// While the case cannot be written to, or has no sync to go by,
 /// transcription looks again this often.
 const SPEECH_WAIT: Duration = Duration::from_millis(200);
+/// How often, and how long apart, a change to a transcript is tried again
+/// while transcription may be saving a piece.
+const REVIEW_TRIES: u32 = 40;
+const REVIEW_WAIT: Duration = Duration::from_millis(25);
 
 /// The generated clips of the playback self-test.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -462,14 +464,78 @@ impl Session {
         })
     }
 
-    /// The machine transcript of a video of the open case, as far as it has
-    /// come; `None` if it has not been started.
-    pub fn transcript(&self, id: &str) -> Res<Option<Transcript>> {
+    /// The lines of a video's transcript in the open case as the reviewer
+    /// has them, as far as it has been transcribed.
+    pub fn lines(&self, id: &str) -> Res<Vec<Line>> {
         let dir = self.state().open.clone().ok_or("No case is open.")?;
-        Transcript::open(&dir, id).map_err(message)
+        review::lines_of(&dir, id).map_err(message)
     }
 
-    /// Deletes a video's machine transcript, so that it is made afresh.
+    /// Corrects the text of the line that begins with word `first`, or with
+    /// `None` puts the machine's back.
+    pub fn edit_line(&self, id: &str, first: usize, text: Option<String>) -> Res<Vec<Line>> {
+        self.review(|dir| review::set_text(dir, id, first, text.as_deref()))
+    }
+
+    /// Says who spoke the lines that begin with `firsts`, or nobody.
+    pub fn label_lines(
+        &self,
+        id: &str,
+        firsts: &[usize],
+        speaker: Option<String>,
+    ) -> Res<Vec<Line>> {
+        self.review(|dir| review::set_speaker(dir, id, firsts, speaker.as_deref()))
+    }
+
+    /// Splits a line before word `before` of what it shows.
+    pub fn split_line(&self, id: &str, first: usize, before: usize) -> Res<Vec<Line>> {
+        self.review(|dir| review::split(dir, id, first, before))
+    }
+
+    /// Joins a line to the one after it.
+    pub fn merge_line(&self, id: &str, first: usize) -> Res<Vec<Line>> {
+        self.review(|dir| review::merge(dir, id, first))
+    }
+
+    pub fn add_speaker(&self, name: &str) -> Res<CaseView> {
+        self.change(|case| case.add_speaker(name).map(|_| ()))
+    }
+
+    pub fn rename_speaker(&self, id: &str, name: &str) -> Res<CaseView> {
+        self.change(|case| case.rename_speaker(id, name))
+    }
+
+    /// Takes a speaker off the list. Lines said by them lose the label.
+    pub fn remove_speaker(&self, id: &str) -> Res<CaseView> {
+        self.change(|case| {
+            if case.remove_speaker(id) {
+                Ok(())
+            } else {
+                Err(Error::BadCase(format!("no speaker with id {id}")))
+            }
+        })
+    }
+
+    /// Makes one change to the reviewer's transcript of the open case.
+    fn review<T>(&self, f: impl FnOnce(&Path) -> plainview_core::Result<T>) -> Res<T> {
+        // Transcription holds the case only while it saves a piece, which is
+        // soon over; an import does not let go, and the reviewer is told.
+        let mut tries = 0;
+        let claim = loop {
+            match self.claim() {
+                Ok(claim) => break claim,
+                Err(_) if tries < REVIEW_TRIES && self.state().speech.is_some() => {
+                    tries += 1;
+                    thread::sleep(REVIEW_WAIT);
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        f(&claim.dir).map_err(message)
+    }
+
+    /// Deletes a video's machine transcript, so that it is made afresh. What
+    /// the reviewer did to it is set aside.
     pub fn drop_transcript(&self, id: &str) -> Res<SpeechView> {
         let claim = self.claim()?;
         forget_transcript(&claim.dir, id).map_err(message)?;

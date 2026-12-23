@@ -418,7 +418,7 @@ fn transcription_runs_beside_other_work_and_reports_each_piece() {
     setup.imported();
     // The two clips are one event heard twice, so there is one track.
     assert_eq!(session.transcription().unwrap().tracks.len(), 1);
-    assert!(session.transcript("a").unwrap().is_none());
+    assert!(session.lines("a").unwrap().is_empty());
 
     let (go, wait) = channel();
     let events = transcribe(session, Some(wait));
@@ -437,9 +437,7 @@ fn transcription_runs_beside_other_work_and_reports_each_piece() {
     let view = session.transcription().unwrap();
     assert!(!view.running && view.tracks[0].complete);
     let id = &view.tracks[0].source_id;
-    let transcript = session.transcript(id).unwrap().unwrap();
-    assert_eq!(transcript.segments[0].text, "word");
-    assert_eq!(transcript.language, "en");
+    assert_eq!(session.lines(id).unwrap()[0].text, "word");
 
     // Done again from nothing once the transcript is dropped.
     assert!(!session.drop_transcript(id).unwrap().tracks[0].complete);
@@ -460,7 +458,7 @@ fn transcription_stops_when_asked_or_when_the_case_is_closed() {
     session.stop_transcription();
     go.send(()).unwrap();
     assert_eq!(speech_end(&events), SpeechEvent::Stopped);
-    assert!(session.transcript("a").unwrap().is_none());
+    assert!(session.lines("a").unwrap().is_empty());
 
     let (go, wait) = channel();
     let events = transcribe(session, Some(wait));
@@ -504,4 +502,89 @@ fn the_chosen_model_is_kept_and_must_be_one_on_offer() {
     assert_eq!(session.settings().model.as_deref(), Some("fast"));
     assert!(session.model_path("fast").is_err());
     assert!(session.models().iter().all(|m| !m.present));
+}
+
+#[test]
+fn a_transcript_is_corrected_and_labelled_while_more_of_it_is_made() {
+    let setup = Setup::new();
+    let session = &setup.session;
+    setup.imported();
+    assert!(session.edit_line("a", 0, Some("x".to_string())).is_err());
+    assert!(matches!(
+        speech_end(&transcribe(session, None)),
+        SpeechEvent::Finished { .. }
+    ));
+    let id = session.transcription().unwrap().tracks[0].source_id.clone();
+
+    let view = session.add_speaker("Driver").unwrap();
+    assert_eq!(view.case.speakers[0].id, "s1");
+    assert!(session.add_speaker("driver").is_err());
+    let view = session.rename_speaker("s1", "The driver").unwrap();
+    assert_eq!(view.case.speakers[0].name, "The driver");
+
+    let lines = session
+        .edit_line(&id, 0, Some("Word, he said.".to_string()))
+        .unwrap();
+    assert!(lines[0].edited);
+    let lines = session
+        .label_lines(&id, &[0], Some("s1".to_string()))
+        .unwrap();
+    assert_eq!(lines[0].speaker.as_deref(), Some("s1"));
+    assert_eq!(session.lines(&id).unwrap(), lines);
+    // One timed word: nothing to split, and no line after it to join.
+    assert!(session.split_line(&id, 0, 1).is_err());
+    assert!(session.merge_line(&id, 0).is_err());
+
+    // Made again from nothing: the transcript goes, and the work on it.
+    assert!(!session.drop_transcript(&id).unwrap().tracks[0].complete);
+    assert!(session.lines(&id).unwrap().is_empty());
+    assert!(matches!(
+        speech_end(&transcribe(session, None)),
+        SpeechEvent::Finished { .. }
+    ));
+    // The earlier work was set aside with the transcript it was made on.
+    assert!(!session.lines(&id).unwrap()[0].edited);
+
+    session.remove_speaker("s1").unwrap();
+    assert!(session.remove_speaker("s1").is_err());
+    assert!(session
+        .label_lines(&id, &[0], Some("s1".to_string()))
+        .is_err());
+}
+
+#[test]
+fn a_correction_stands_when_transcription_is_run_again() {
+    let setup = Setup::new();
+    let session = &setup.session;
+    setup.imported();
+    let (go, wait) = channel();
+    let events = transcribe(session, Some(wait));
+    // The only piece is being heard: nothing to edit yet.
+    assert!(session.lines("a").unwrap().is_empty());
+    go.send(()).unwrap();
+    assert!(matches!(speech_end(&events), SpeechEvent::Finished { .. }));
+    let id = session.transcription().unwrap().tracks[0].source_id.clone();
+    session
+        .edit_line(&id, 0, Some("Kept.".to_string()))
+        .unwrap();
+
+    // Nothing is left to do, so another run saves nothing over it.
+    assert!(matches!(
+        speech_end(&transcribe(session, None)),
+        SpeechEvent::Finished { .. }
+    ));
+    assert_eq!(session.lines(&id).unwrap()[0].text, "Kept.");
+}
+
+#[test]
+fn a_transcript_is_not_changed_while_the_case_is_being_imported() {
+    let s = Setup::new();
+    s.session.create(&s.case_dir(), "Test").unwrap();
+    let rx = s.import(s.clips());
+    assert!(s.session.edit_line("a", 0, Some("x".to_string())).is_err());
+    assert!(s.session.add_speaker("Driver").is_err());
+    s.session.cancel_import();
+    let _ = rx
+        .iter()
+        .find(|e| !matches!(e, ImportEvent::Progress { .. }));
 }

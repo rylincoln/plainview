@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use tauri::ipc::Invoke;
 use tauri::{App, AppHandle, Emitter, Manager, State};
 
-use plainview_core::transcript::{Transcriber, Transcript};
+use plainview_core::review::Line;
+use plainview_core::transcript::Transcriber;
 use plainview_speech::Whisper;
 
 use crate::models::ModelView;
@@ -71,7 +72,14 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         start_transcription,
         stop_transcription,
         transcription,
-        transcript,
+        lines,
+        edit_line,
+        label_lines,
+        split_line,
+        merge_line,
+        add_speaker,
+        rename_speaker,
+        remove_speaker,
         drop_transcript,
         models,
         download_model,
@@ -267,8 +275,58 @@ fn transcription(session: State<Session>) -> Res<SpeechView> {
 }
 
 #[tauri::command(async)]
-fn transcript(session: State<Session>, id: String) -> Res<Option<Transcript>> {
-    session.transcript(&id)
+fn lines(session: State<Session>, id: String) -> Res<Vec<Line>> {
+    session.lines(&id)
+}
+
+#[tauri::command(async)]
+fn edit_line(
+    session: State<Session>,
+    id: String,
+    first: usize,
+    text: Option<String>,
+) -> Res<Vec<Line>> {
+    session.edit_line(&id, first, text)
+}
+
+#[tauri::command(async)]
+fn label_lines(
+    session: State<Session>,
+    id: String,
+    firsts: Vec<usize>,
+    speaker: Option<String>,
+) -> Res<Vec<Line>> {
+    session.label_lines(&id, &firsts, speaker)
+}
+
+#[tauri::command(async)]
+fn split_line(session: State<Session>, id: String, first: usize, before: usize) -> Res<Vec<Line>> {
+    session.split_line(&id, first, before)
+}
+
+#[tauri::command(async)]
+fn merge_line(session: State<Session>, id: String, first: usize) -> Res<Vec<Line>> {
+    session.merge_line(&id, first)
+}
+
+#[tauri::command(async)]
+fn add_speaker(app: AppHandle, session: State<Session>, name: String) -> Res<CaseView> {
+    allow(&app, session.add_speaker(&name)?)
+}
+
+#[tauri::command(async)]
+fn rename_speaker(
+    app: AppHandle,
+    session: State<Session>,
+    id: String,
+    name: String,
+) -> Res<CaseView> {
+    allow(&app, session.rename_speaker(&id, &name)?)
+}
+
+#[tauri::command(async)]
+fn remove_speaker(app: AppHandle, session: State<Session>, id: String) -> Res<CaseView> {
+    allow(&app, session.remove_speaker(&id)?)
 }
 
 #[tauri::command(async)]
