@@ -1,6 +1,7 @@
 # Plainview
 
-Puts video recordings of the same event from several cameras on one shared timeline.
+Puts video recordings of the same event from several cameras on one shared
+timeline, plays them in step, and transcribes what is said.
 
 Status: early development.
 
@@ -20,7 +21,9 @@ stay where they are, are never changed, and nothing is sent anywhere.
 
 ## Running the tests
 
-Needs Rust (the version is pinned in `rust-toolchain.toml`) and `ffmpeg`.
+Needs Rust (the version is pinned in `rust-toolchain.toml`), `ffmpeg`, and
+`cmake` with a C++ compiler (the speech engine, whisper.cpp, is built from
+source).
 
     cargo test --workspace
 
@@ -34,6 +37,19 @@ WebKitGTK development packages listed in `.github/workflows/ci.yml`.
 
 The app needs `ffmpeg` and `ffprobe`, either installed for the whole computer
 or in a folder chosen under Settings.
+
+### Transcripts and the one download
+
+Transcribing needs a speech model, which is a large file (190 MB or 574 MB,
+your choice). The app downloads it once, when you ask it to, from the
+whisper.cpp project's files on Hugging Face, and checks it against a known
+checksum before using it. That download is the only time the app uses the
+internet. The transcribing itself runs on your computer: no video, sound or
+transcript is sent anywhere.
+
+A transcript is made by a machine and has mistakes in it, more so with wind,
+radios and people talking over each other. Lines the model was unsure of are
+marked. Check anything that matters against the recording itself.
 
 ### Checking playback on your computer
 
@@ -56,6 +72,11 @@ print where each one sits (needs `ffmpeg` and `ffprobe`; `--ffmpeg-dir <dir>`
 is searched before `PATH`):
 
     cargo run --release -p plainview-cli -- sync --case <case-dir> <video>...
+
+Transcribe every audio track of a synced case with a whisper.cpp model file,
+carrying on from wherever an earlier run stopped:
+
+    cargo run --release -p plainview-cli -- transcribe --case <case-dir> --model <model.bin> [--print]
 
 Check the case's offsets against a reference JSON file, which lists
 `cameras` with a `file` name and an `offset` in seconds. It exits 0 only if
