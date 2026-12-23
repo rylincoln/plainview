@@ -121,7 +121,7 @@ jobs:
           program=$(dpkg -L "$package" | grep -m 1 '^/usr/bin/.')
           xvfb-run -a "$program" --tools-report "$RUNNER_TEMP/deb.txt" || true
           node "$GITHUB_WORKSPACE/scripts/check-tools-report.mjs" "$RUNNER_TEMP/deb.txt"
-          rpm -qlp rpm/*.rpm | grep -E '/ffmpeg/(bin/ffmpeg|bin/ffprobe|lib/libavcodec\.so\.[0-9]+)$'
+          rpm -qlp rpm/*.rpm | grep -E '/ffmpeg/bin/(ffmpeg|ffprobe)$'
           chmod +x appimage/*.AppImage
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE"/target/release/bundle/appimage/*.AppImage --appimage-extract > /dev/null)
           xvfb-run -a "$RUNNER_TEMP/squashfs-root/AppRun" --tools-report "$RUNNER_TEMP/appimage.txt" || true

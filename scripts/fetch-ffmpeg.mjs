@@ -18,8 +18,10 @@ const COMMIT = "945159fc5ba05803b630b64bfe62ace6d50b85ad";
 const NAME = "ffmpeg-n8.1.3-1018-g945159fc5b";
 const ARCHIVES = {
   "linux-x64": {
-    file: `${NAME}-linux64-lgpl-shared-8.1.tar.xz`,
-    sha256: "179ac9ed630bb93420b17fd21a4c790cf32e10e6a171ea40decff096d103f727",
+    // Each program whole in one file. The build with shared libraries is
+    // smaller, but the AppImage tool cannot follow how those find each other.
+    file: `${NAME}-linux64-lgpl-8.1.tar.xz`,
+    sha256: "254dbd9798cfd2248168239121a3385f06c6d41919051ebe11a5317c2ac2af5e",
   },
   "win32-x64": {
     file: `${NAME}-win64-lgpl-shared-8.1.zip`,
@@ -71,8 +73,6 @@ try {
 
   fs.rmSync(out, { recursive: true, force: true });
   fs.mkdirSync(path.join(out, "bin"), { recursive: true });
-  // Copying follows links, so each library lands once, under the name the
-  // programs ask for.
   const keep = (dir, wanted) => {
     for (const name of fs.readdirSync(path.join(unpacked, dir))) {
       if (!wanted(name)) continue;
@@ -85,7 +85,6 @@ try {
     keep("bin", (name) => ["ffmpeg.exe", "ffprobe.exe"].includes(name) || name.endsWith(".dll"));
   } else {
     keep("bin", (name) => ["ffmpeg", "ffprobe"].includes(name));
-    keep("lib", (name) => /^lib[a-z]+\.so\.\d+$/.test(name));
   }
   fs.copyFileSync(path.join(unpacked, "LICENSE.txt"), path.join(out, "COPYING.LGPLv3.txt"));
   fs.writeFileSync(path.join(out, "COPYING.GPLv3.txt"), gpl);

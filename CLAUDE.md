@@ -74,7 +74,7 @@ A flag (`case.json`) is a position in one source's own file, never a timeline ti
 
 ### Installers
 
-`crates/app/tauri.release.conf.json` is merged over `tauri.conf.json` only for a release build (`pnpm tauri build --config ...`); the base file keeps bundling off, so tests and `--no-bundle` builds need nothing extra. ffmpeg and ffprobe travel as a resource folder, `ffmpeg/bin` (with `ffmpeg/lib` on Linux), not as Tauri "sidecars", which a `.deb` would install as `/usr/bin/ffmpeg`. `scripts/fetch-ffmpeg.mjs` (Windows, Linux) and `scripts/build-ffmpeg-macos.sh` put them in `crates/app/ffmpeg/`, which git ignores; both pin what they take by SHA-256. Programs are looked for in the folder from Settings, then the bundled one, then `PATH` (`Session::tools`). An installed app started with `--tools-report <file>` writes which ones it would use and quits; the release workflow checks every installer that way.
+`crates/app/tauri.release.conf.json` is merged over `tauri.conf.json` only for a release build (`pnpm tauri build --config ...`); the base file keeps bundling off, so tests and `--no-bundle` builds need nothing extra. ffmpeg and ffprobe travel as a resource folder, `ffmpeg/bin`, not as Tauri "sidecars", which a `.deb` would install as `/usr/bin/ffmpeg`. `scripts/fetch-ffmpeg.mjs` (Windows, Linux) and `scripts/build-ffmpeg-macos.sh` put them in `crates/app/ffmpeg/`, which git ignores; both pin what they take by SHA-256. Programs are looked for in the folder from Settings, then the bundled one, then `PATH` (`Session::tools`). An installed app started with `--tools-report <file>` writes which ones it would use and quits; the release workflow checks every installer that way.
 
 ### App
 
