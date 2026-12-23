@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use plainview_core::case::{Case, SourceFile};
+use plainview_core::export::{export, Format, Stamp, What};
 use plainview_core::media::Tools;
 use plainview_core::pipeline::{import_and_sync, Progress, Stage};
 use plainview_core::sync::{Placement, SyncResult};
@@ -61,6 +62,20 @@ enum Command {
         #[arg(long)]
         print: bool,
     },
+    /// Write a transcript or the list of flags to a file, as the app does.
+    Export {
+        /// Case folder.
+        #[arg(long, value_name = "DIR")]
+        case: PathBuf,
+        /// A video's id for its transcript, `all` for every recording's
+        /// transcript in one, or `flags`.
+        #[arg(long, value_name = "WHAT")]
+        what: String,
+        /// The file to write: `.txt`, `.pdf`, or for flags `.csv`. It must
+        /// be outside the case folder.
+        #[arg(long, value_name = "FILE")]
+        to: PathBuf,
+    },
 }
 
 /// One camera of the reference file.
@@ -82,11 +97,36 @@ fn main() -> ExitCode {
             tolerance,
         } => compare(&case, &reference, tolerance),
         Command::Transcribe { case, model, print } => transcribe(&case, &model, print),
+        Command::Export { case, what, to } => write_export(&case, &what, &to),
     };
     outcome.unwrap_or_else(|message| {
         eprintln!("error: {message}");
         ExitCode::FAILURE
     })
+}
+
+fn write_export(case_dir: &Path, what: &str, to: &Path) -> Result<ExitCode, String> {
+    let what = match what {
+        "all" => What::AllTranscripts,
+        "flags" => What::Flags,
+        id => What::Transcript {
+            source_id: id.to_string(),
+        },
+    };
+    let format = match to.extension().and_then(|e| e.to_str()) {
+        Some("txt") => Format::Text,
+        Some("pdf") => Format::Pdf,
+        Some("csv") => Format::Csv,
+        _ => return Err("the file must end in .txt, .pdf or .csv".to_string()),
+    };
+    let stamp = Stamp::now(concat!(
+        env!("CARGO_PKG_NAME"),
+        " ",
+        env!("CARGO_PKG_VERSION")
+    ));
+    export(case_dir, &what, format, to, &stamp).map_err(|e| e.to_string())?;
+    println!("wrote {}", to.display());
+    Ok(ExitCode::SUCCESS)
 }
 
 fn transcribe(case_dir: &Path, model: &Path, print: bool) -> Result<ExitCode, String> {

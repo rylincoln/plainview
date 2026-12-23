@@ -1,19 +1,21 @@
 //! The commands the window can call. Each one hands over to [`Session`]; the
 //! only work done here is letting the window load the open case's videos.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use tauri::ipc::Invoke;
 use tauri::{App, AppHandle, Emitter, Manager, State};
 
+use plainview_core::export::{Format, What};
 use plainview_core::review::Line;
 use plainview_core::transcript::Transcriber;
 use plainview_speech::Whisper;
 
 use crate::models::ModelView;
 use crate::session::{
-    CaseView, ClockReading, ImportEvent, RecentView, Res, SelfTestSet, Session, SpeechEvent,
-    SpeechView,
+    CaseView, ClockReading, ImportEvent, QuoteView, RecentView, Res, SelfTestSet, Session,
+    SpeechEvent, SpeechView,
 };
 use crate::store::{Settings, Store};
 
@@ -80,6 +82,11 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         add_speaker,
         rename_speaker,
         remove_speaker,
+        add_flag,
+        set_flag_note,
+        remove_flag,
+        quotes,
+        export,
         drop_transcript,
         models,
         download_model,
@@ -395,6 +402,62 @@ fn self_test_done(app: AppHandle, report: String, passed: bool) {
         println!("{report}");
         app.exit(if passed { 0 } else { 1 });
     }
+}
+
+/// The transcript line a flag is made from: the video whose transcript it
+/// is in, and its first word.
+#[derive(serde::Deserialize)]
+struct FlaggedLine {
+    source_id: String,
+    first: usize,
+}
+
+#[tauri::command(async)]
+fn add_flag(
+    app: AppHandle,
+    session: State<Session>,
+    source_id: String,
+    local_s: f64,
+    note: String,
+    line: Option<FlaggedLine>,
+) -> Res<CaseView> {
+    let line = line.map(|l| (l.source_id, l.first));
+    allow(&app, session.add_flag(&source_id, local_s, &note, line)?)
+}
+
+#[tauri::command(async)]
+fn set_flag_note(
+    app: AppHandle,
+    session: State<Session>,
+    id: String,
+    note: String,
+) -> Res<CaseView> {
+    allow(&app, session.set_flag_note(&id, &note)?)
+}
+
+#[tauri::command(async)]
+fn remove_flag(app: AppHandle, session: State<Session>, id: String) -> Res<CaseView> {
+    allow(&app, session.remove_flag(&id)?)
+}
+
+#[tauri::command(async)]
+fn quotes(session: State<Session>) -> Res<BTreeMap<String, QuoteView>> {
+    session.quotes()
+}
+
+/// Writes a transcript or the list of flags to a file the user has chosen.
+#[tauri::command(async)]
+fn export(
+    app: AppHandle,
+    session: State<Session>,
+    what: What,
+    format: Format,
+    to: PathBuf,
+) -> Res<()> {
+    let info = app.package_info();
+    let name = app.config().product_name.clone();
+    let made_with = format!("{} {}", name.unwrap_or(info.name.clone()), info.version);
+    session.export(&what, format, &to, &made_with)
 }
 
 #[tauri::command(async)]

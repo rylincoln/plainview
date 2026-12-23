@@ -9,6 +9,7 @@ use std::time::Duration;
 use common::{make_media, noise, AudioKind, MediaSpec};
 use plainview_app::session::{CaseView, ClockReading, ImportEvent, Session, SpeechEvent};
 use plainview_app::store::Store;
+use plainview_core::export::{Format, What};
 use plainview_core::transcript::{Heard, Segment, Transcriber, Word};
 use plainview_core::wav;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -587,4 +588,60 @@ fn a_transcript_is_not_changed_while_the_case_is_being_imported() {
     let _ = rx
         .iter()
         .find(|e| !matches!(e, ImportEvent::Progress { .. }));
+}
+
+#[test]
+fn moments_are_flagged_quoted_and_exported() {
+    let setup = Setup::new();
+    let session = &setup.session;
+    setup.imported();
+    assert!(matches!(
+        speech_end(&transcribe(session, None)),
+        SpeechEvent::Finished { .. }
+    ));
+    let id = session.transcription().unwrap().tracks[0].source_id.clone();
+
+    let view = session
+        .add_flag(&id, 1.5, "  Look here ", Some((id.clone(), 0)))
+        .unwrap();
+    assert_eq!(view.case.flags[0].id, "f1");
+    assert_eq!(view.case.flags[0].note, "Look here");
+    assert_eq!(view.case.flags[0].quote.as_ref().unwrap().text, "word");
+    let view = session.add_flag(&id, 2.0, "", None).unwrap();
+    assert_eq!(view.case.flags.len(), 2);
+    assert!(session.add_flag(&id, 1.0e6, "", None).is_err());
+    assert!(session
+        .add_flag(&id, 1.0, "", Some((id.clone(), 7)))
+        .is_err());
+    assert!(session.add_flag("nobody", 1.0, "", None).is_err());
+
+    // A correction made afterwards shows in the quote.
+    session
+        .edit_line(&id, 0, Some("Word, he said.".to_string()))
+        .unwrap();
+    let quotes = session.quotes().unwrap();
+    assert_eq!(quotes.len(), 1);
+    assert_eq!(quotes["f1"].text, "Word, he said.");
+    assert!(quotes["f1"].corrected);
+
+    let view = session.set_flag_note("f2", "Second").unwrap();
+    assert_eq!(view.case.flags[1].note, "Second");
+    assert!(session.set_flag_note("f9", "x").is_err());
+
+    let out = setup.root.path().join("flags.txt");
+    session
+        .export(&What::Flags, Format::Text, &out, "Viewer 1.2.3")
+        .unwrap();
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(text.contains("Quote*: Word, he said."));
+    assert!(text.contains("   Note: Second"));
+    assert!(text.contains(" with Viewer 1.2.3."));
+    let inside = setup.case_dir().join("flags.txt");
+    assert!(session
+        .export(&What::Flags, Format::Text, &inside, "Viewer 1.2.3")
+        .is_err());
+
+    assert_eq!(session.remove_flag("f1").unwrap().case.flags.len(), 1);
+    assert!(session.remove_flag("f1").is_err());
+    assert!(session.quotes().unwrap().is_empty());
 }

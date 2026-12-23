@@ -9,6 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use plainview_core::case::Case;
+use plainview_core::export::{export, Format, Stamp, What};
 use plainview_core::media::Tools;
 use plainview_core::pipeline::{
     drop_playback_copy, forget_source, import_and_sync_until, make_playback_copy, relocate_source,
@@ -66,6 +67,14 @@ pub struct ClockReading {
     pub source_id: String,
     pub local_s: f64,
     pub at: String,
+}
+
+/// A flag's quote as it reads now.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct QuoteView {
+    pub text: String,
+    /// Whether any of it is a person's correction.
+    pub corrected: bool,
 }
 
 /// What an import reports while it runs and as it ends.
@@ -514,6 +523,65 @@ impl Session {
                 Err(Error::BadCase(format!("no speaker with id {id}")))
             }
         })
+    }
+
+    /// Flags the moment `local_s` seconds into a video, with a note and, if
+    /// it is flagged from a transcript line, the video whose transcript that
+    /// is and the line's first word.
+    pub fn add_flag(
+        &self,
+        source_id: &str,
+        local_s: f64,
+        note: &str,
+        line: Option<(String, usize)>,
+    ) -> Res<CaseView> {
+        let claim = self.claim()?;
+        let quote = match &line {
+            Some((id, first)) => Some(review::quote_of(&claim.dir, id, *first).map_err(message)?),
+            None => None,
+        };
+        let mut case = Case::open(&claim.dir).map_err(message)?;
+        case.add_flag(source_id, local_s, note, quote)
+            .map_err(message)?;
+        case.save(&claim.dir).map_err(message)?;
+        self.view_after(claim)
+    }
+
+    pub fn set_flag_note(&self, id: &str, note: &str) -> Res<CaseView> {
+        self.change(|case| case.set_flag_note(id, note))
+    }
+
+    pub fn remove_flag(&self, id: &str) -> Res<CaseView> {
+        self.change(|case| {
+            if case.remove_flag(id) {
+                Ok(())
+            } else {
+                Err(Error::BadCase(format!("no flag with id {id}")))
+            }
+        })
+    }
+
+    /// What the quote of each flag that has one says now, by flag id: a line
+    /// corrected after it was flagged is quoted as corrected.
+    pub fn quotes(&self) -> Res<BTreeMap<String, QuoteView>> {
+        let dir = self.state().open.clone().ok_or("No case is open.")?;
+        let case = Case::open(&dir).map_err(message)?;
+        let mut out = BTreeMap::new();
+        for flag in &case.flags {
+            if let Some(quote) = &flag.quote {
+                let (text, corrected) = review::quoted(&dir, quote).map_err(message)?;
+                out.insert(flag.id.clone(), QuoteView { text, corrected });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Writes a transcript or the list of flags of the open case to the
+    /// file `to`. `app` is this app's name and version, which the file says
+    /// it was made with. The case is not changed.
+    pub fn export(&self, what: &What, format: Format, to: &Path, app: &str) -> Res<()> {
+        let dir = self.state().open.clone().ok_or("No case is open.")?;
+        export(&dir, what, format, to, &Stamp::now(app)).map_err(message)
     }
 
     /// Makes one change to the reviewer's transcript of the open case.

@@ -13,7 +13,9 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::case::{clock_plus, create_fresh, io_error, remove_if_present, Case, Flag, SourceFile};
+use crate::case::{
+    clock_plus, create_fresh, io_error, now_rfc3339, remove_if_present, Case, Flag, SourceFile,
+};
 use crate::pdf::{self, Row, COLUMNS};
 use crate::review::{self, Line, Reviewed};
 use crate::transcript::{tracked, Transcript};
@@ -37,6 +39,16 @@ pub struct Stamp {
     pub app: String,
     /// RFC 3339 UTC.
     pub at: String,
+}
+
+impl Stamp {
+    /// A stamp for an export made now by `app`, its name and version.
+    pub fn now(app: &str) -> Stamp {
+        Stamp {
+            app: app.to_string(),
+            at: now_rfc3339(),
+        }
+    }
 }
 
 /// What to export.
