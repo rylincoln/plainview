@@ -352,6 +352,10 @@ impl Transcriber for OneWord {
         "fake"
     }
 
+    fn languages(&mut self, _: &[i16]) -> plainview_core::Result<Vec<(String, f32)>> {
+        Ok(vec![("en".to_string(), 1.0)])
+    }
+
     fn hear(
         &mut self,
         samples: &[i16],

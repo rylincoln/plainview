@@ -102,6 +102,27 @@ impl Transcriber for Whisper {
         &self.name
     }
 
+    fn languages(&mut self, samples: &[i16]) -> Result<Vec<(String, f32)>> {
+        let audio: Vec<f32> = samples.iter().map(|&s| f32::from(s) / 32768.0).collect();
+        let threads = self.threads as usize;
+        let mut state = self
+            .context
+            .create_state()
+            .map_err(|e| failed(e.to_string()))?;
+        state
+            .pcm_to_mel(&audio, threads)
+            .map_err(|e| failed(e.to_string()))?;
+        let (_, likelihoods) = state
+            .lang_detect(0, threads)
+            .map_err(|e| failed(e.to_string()))?;
+        Ok(likelihoods
+            .into_iter()
+            .enumerate()
+            .filter(|(_, p)| *p >= 0.01)
+            .filter_map(|(id, p)| Some((whisper_rs::get_lang_str(id as i32)?.to_string(), p)))
+            .collect())
+    }
+
     fn hear(
         &mut self,
         samples: &[i16],

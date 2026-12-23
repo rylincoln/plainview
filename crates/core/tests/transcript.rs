@@ -8,8 +8,8 @@ use plainview_core::case::Case;
 use plainview_core::media::Tools;
 use plainview_core::pipeline::{forget_source, import_and_sync};
 use plainview_core::transcript::{
-    hear, keep, next_job, progress_of, quietest, transcribe_until, Heard, Segment, Transcriber,
-    Transcript, Word,
+    hear, keep, loudest_windows, next_job, progress_of, quietest, transcribe_until, Heard, Segment,
+    Transcriber, Transcript, Word,
 };
 use plainview_core::{wav, Error, SR};
 use tempfile::{tempdir, TempDir};
@@ -21,6 +21,8 @@ struct Counter {
     asked: Vec<(usize, Option<String>)>,
     /// Gives up, as if stopped, when asked for this piece (counting from 0).
     stop_at: Option<usize>,
+    /// How many stretches it was asked to name the language of.
+    judged: usize,
 }
 
 impl Counter {
@@ -29,6 +31,7 @@ impl Counter {
             model: model.to_string(),
             asked: Vec::new(),
             stop_at: None,
+            judged: 0,
         }
     }
 }
@@ -36,6 +39,18 @@ impl Counter {
 impl Transcriber for Counter {
     fn model(&self) -> &str {
         &self.model
+    }
+
+    /// Names Welsh for a quiet stretch, as a real model may, and Spanish
+    /// with less certainty for a loud one.
+    fn languages(&mut self, samples: &[i16]) -> plainview_core::Result<Vec<(String, f32)>> {
+        self.judged += 1;
+        let loud = samples.iter().any(|s| s.unsigned_abs() > 100);
+        Ok(if loud {
+            vec![("es".to_string(), 0.6), ("en".to_string(), 0.3)]
+        } else {
+            vec![("cy".to_string(), 0.9)]
+        })
     }
 
     fn hear(
@@ -126,6 +141,45 @@ fn the_quietest_moment_is_found() {
 }
 
 #[test]
+fn the_loudest_stretches_are_found_without_overlap() {
+    let mut levels = vec![1.0_f32; 100];
+    levels[20..30].fill(9.0);
+    levels[60..70].fill(5.0);
+    assert_eq!(loudest_windows(&levels, 10, 2), [20, 60]);
+    // A third must keep clear of the first two.
+    let third = loudest_windows(&levels, 10, 3)[2];
+    assert!(third.abs_diff(20) >= 10 && third.abs_diff(60) >= 10);
+    assert_eq!(loudest_windows(&levels[..5], 10, 3), [0]);
+    assert_eq!(loudest_windows(&levels, 40, 9).len(), 2);
+}
+
+#[test]
+fn the_language_is_judged_from_the_loud_parts_not_a_silent_start() {
+    // Two minutes of silence, then three of sound.
+    let mut samples = vec![0_i16; 120 * SR as usize];
+    samples.extend(noise(180));
+    let setup = Setup::new(&samples);
+    let dir = setup.dir();
+    let mut counter = Counter::new("fake-1");
+    run(&dir, &mut counter).unwrap();
+    assert_eq!(counter.judged, 5);
+    assert_eq!(counter.asked[0].1.as_deref(), Some("es"));
+    assert_eq!(Transcript::open(&dir, "a").unwrap().unwrap().language, "es");
+
+    // A language the reviewer has named is not judged at all.
+    let mut case = Case::open(&dir).unwrap();
+    case.set_language(Some("en")).unwrap();
+    case.save(&dir).unwrap();
+    Transcript::remove(&dir, "a").unwrap();
+    let mut counter = Counter::new("fake-1");
+    run(&dir, &mut counter).unwrap();
+    assert_eq!(
+        (counter.judged, counter.asked[0].1.as_deref()),
+        (0, Some("en"))
+    );
+}
+
+#[test]
 fn a_short_recording_is_one_piece_with_times_kept_inside_it() {
     let setup = Setup::new(&noise(20));
     let dir = setup.dir();
@@ -143,7 +197,7 @@ fn a_short_recording_is_one_piece_with_times_kept_inside_it() {
 
     let t = Transcript::open(&dir, "a").unwrap().unwrap();
     assert!(t.complete);
-    assert_eq!((t.model.as_str(), t.language.as_str()), ("fake-1", "en"));
+    assert_eq!((t.model.as_str(), t.language.as_str()), ("fake-1", "es"));
     assert_eq!(t.segments.len(), 1);
     let total_s = t.done_samples as f64 / f64::from(SR);
     assert!((total_s - 20.0).abs() < 0.2, "{total_s}");
@@ -181,7 +235,9 @@ fn a_long_recording_is_cut_at_quiet_moments_and_resumed() {
     let mut counter = Counter::new("fake-1");
     run(&dir, &mut counter).unwrap();
     assert_eq!(counter.asked.len(), 2);
-    assert_eq!(counter.asked[0].1.as_deref(), Some("en"));
+    assert_eq!(counter.asked[0].1.as_deref(), Some("es"));
+    // The language was found once, by the first run, and not again.
+    assert_eq!(counter.judged, 0);
     let t = Transcript::open(&dir, "a").unwrap().unwrap();
     assert!(t.complete);
     assert_eq!(t.segments.len(), 3);
@@ -208,17 +264,17 @@ fn unfinished_work_is_begun_again_for_another_model_or_language() {
 
     let mut case = Case::open(&dir).unwrap();
     assert!(case.set_language(Some("English")).is_err());
-    case.set_language(Some("es")).unwrap();
+    case.set_language(Some("fr")).unwrap();
     case.save(&dir).unwrap();
     let job = next_job(&dir, "fake-1").unwrap().unwrap();
-    assert_eq!((job.start, job.language.as_deref()), (0, Some("es")));
+    assert_eq!((job.start, job.language.as_deref()), (0, Some("fr")));
 
     let mut counter = Counter::new("fake-1");
     run(&dir, &mut counter).unwrap();
     let t = Transcript::open(&dir, "a").unwrap().unwrap();
-    assert_eq!(t.language, "es");
+    assert_eq!(t.language, "fr");
     assert_eq!(t.segments.len(), 3);
-    assert_eq!(Case::open(&dir).unwrap().language.as_deref(), Some("es"));
+    assert_eq!(Case::open(&dir).unwrap().language.as_deref(), Some("fr"));
 }
 
 #[test]

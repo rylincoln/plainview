@@ -22,6 +22,10 @@ const PIECE_S: usize = 300;
 const SEARCH_S: usize = 30;
 /// The quiet looked for lasts this many envelope hops (half a second).
 const QUIET_HOPS: usize = 50;
+/// The language is judged from this many stretches of the recording, each
+/// this long: the model looks at half a minute at a time.
+const LANGUAGE_WINDOWS: usize = 5;
+const LANGUAGE_WINDOW_S: usize = 30;
 
 /// One word and when it was said, in seconds into the source's own file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -77,8 +81,13 @@ pub trait Transcriber {
     /// A name for the model, recorded with what it makes.
     fn model(&self) -> &str;
 
+    /// How likely each language is to be the one spoken in `samples`, mono at
+    /// [`SR`] and about half a minute long, by code. Languages it thinks
+    /// unlikely may be left out.
+    fn languages(&mut self, samples: &[i16]) -> Result<Vec<(String, f32)>>;
+
     /// Transcribes `samples`, mono at [`SR`]. With no `language` it works out
-    /// which is spoken. It should give up with [`Error::Cancelled`] soon after
+    /// which is spoken from the start of them. It should give up with [`Error::Cancelled`] soon after
     /// `cancel` is set.
     fn hear(
         &mut self,
@@ -250,8 +259,12 @@ pub fn hear(
     cancel: &AtomicBool,
 ) -> Result<Heard> {
     let path = Case::audio_path(case_dir, &job.source_id);
+    let language = match &job.language {
+        Some(language) => language.clone(),
+        None => spoken_language(&path, job.total, transcriber, cancel)?,
+    };
     let samples = wav::read_range(&path, job.start, job.len)?;
-    transcriber.hear(&samples, job.language.as_deref(), cancel)
+    transcriber.hear(&samples, Some(&language), cancel)
 }
 
 /// Adds what was heard for `job` to its transcript and saves it. Answers
@@ -350,6 +363,70 @@ pub fn progress_of(case_dir: &Path) -> Result<Vec<TrackProgress>> {
         });
     }
     Ok(out)
+}
+
+/// The language spoken in a whole recording. A recording often opens with
+/// silence or noise, from which a model will name any language at all, so
+/// the loudest stretches from all through it are each judged and the
+/// language they most agree on is taken.
+fn spoken_language(
+    wav_path: &Path,
+    total: usize,
+    transcriber: &mut dyn Transcriber,
+    cancel: &AtomicBool,
+) -> Result<String> {
+    let sr = SR as usize;
+    // One level a second, read a minute at a time.
+    let mut levels: Vec<f32> = Vec::with_capacity(total / sr + 1);
+    for start in (0..total).step_by(60 * sr) {
+        levels.extend(frame_rms(&wav::read_range(wav_path, start, 60 * sr)?, sr));
+    }
+    let mut votes: Vec<(String, f32)> = Vec::new();
+    for second in loudest_windows(&levels, LANGUAGE_WINDOW_S, LANGUAGE_WINDOWS) {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        let window = wav::read_range(wav_path, second * sr, LANGUAGE_WINDOW_S * sr)?;
+        for (language, p) in transcriber.languages(&window)? {
+            match votes.iter_mut().find(|(l, _)| *l == language) {
+                Some(vote) => vote.1 += p,
+                None => votes.push((language, p)),
+            }
+        }
+    }
+    votes
+        .into_iter()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(language, _)| language)
+        .ok_or_else(|| Error::BadCase("the speech model named no language".to_string()))
+}
+
+/// Where up to `count` stretches of `len` values with the highest sums
+/// start, none overlapping another, the highest first. A recording shorter
+/// than `len` is one stretch.
+pub fn loudest_windows(levels: &[f32], len: usize, count: usize) -> Vec<usize> {
+    if levels.len() <= len {
+        return vec![0];
+    }
+    let mut sums: Vec<(f64, usize)> = Vec::with_capacity(levels.len() - len + 1);
+    let mut sum: f64 = levels[..len].iter().map(|&v| f64::from(v)).sum();
+    sums.push((sum, 0));
+    for start in 1..=levels.len() - len {
+        sum += f64::from(levels[start + len - 1]) - f64::from(levels[start - 1]);
+        sums.push((sum, start));
+    }
+    // Loudest first; of equals, the earliest.
+    sums.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    let mut chosen: Vec<usize> = Vec::new();
+    for (_, start) in sums {
+        if chosen.len() == count {
+            break;
+        }
+        if chosen.iter().all(|&c| start.abs_diff(c) >= len) {
+            chosen.push(start);
+        }
+    }
+    chosen
 }
 
 /// Where the piece that starts at sample `start` should end: at the quietest
