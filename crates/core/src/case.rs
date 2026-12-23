@@ -87,6 +87,10 @@ pub struct Case {
     pub playback_copies: BTreeMap<String, PlaybackCopy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wall_clock: Option<WallClock>,
+    /// The language spoken, as a short code such as `en`, when the reviewer
+    /// has said which; otherwise it is worked out from the audio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     pub log: Vec<LogEntry>,
 }
 
@@ -110,6 +114,7 @@ impl Case {
             manual_offsets: BTreeMap::new(),
             playback_copies: BTreeMap::new(),
             wall_clock: None,
+            language: None,
             log: Vec::new(),
         };
         case.save(dir)?;
@@ -148,6 +153,9 @@ impl Case {
                     copy.file_name
                 )));
             }
+        }
+        if let Some(language) = case.language.as_deref().filter(|l| !is_language(l)) {
+            return Err(bad(format!("invalid language {language:?}")));
         }
         if let Some(clock) = &case.wall_clock {
             if !is_clock_time(&clock.at) {
@@ -293,6 +301,16 @@ impl Case {
     }
 
     /// Where the derived audio of a source is kept.
+    /// Says which language is spoken, or with `None` leaves it to be worked
+    /// out. One that is not a two or three letter code is [`Error::BadCase`].
+    pub fn set_language(&mut self, language: Option<&str>) -> Result<()> {
+        if let Some(language) = language.filter(|l| !is_language(l)) {
+            return Err(Error::BadCase(format!("invalid language {language:?}")));
+        }
+        self.language = language.map(str::to_string);
+        Ok(())
+    }
+
     pub fn audio_path(dir: &Path, source_id: &str) -> PathBuf {
         dir.join("derived")
             .join("audio")
@@ -350,11 +368,17 @@ impl Case {
 }
 
 /// Whether `id` has the form that [`Case::new_source_id`] gives.
-fn is_valid_id(id: &str) -> bool {
+pub(crate) fn is_valid_id(id: &str) -> bool {
     !id.is_empty()
         && id
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Whether `code` has the form of a language code: two or three lower-case
+/// letters.
+fn is_language(code: &str) -> bool {
+    (2..=3).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_lowercase())
 }
 
 /// Whether `name` is `id`, a dot and a short extension.

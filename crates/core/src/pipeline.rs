@@ -18,6 +18,7 @@ use crate::fingerprint::sha256_file;
 use crate::media::{decode_mono, probe, ChannelChoice, Probe, Tools};
 use crate::playback::{make_copy, pick_encoder};
 use crate::sync::{group_tracks, solve, Placement, SyncInput, SyncQuality, SyncResult};
+use crate::transcript::Transcript;
 use crate::{wav, Error, Result, SR};
 
 /// Audio with a lower overall RMS than this counts as no audio.
@@ -113,6 +114,7 @@ pub fn forget_source(case_dir: &Path, id: &str) -> Result<Case> {
     // Saved first: a source still listed must not be left without its files.
     case.save(case_dir)?;
     remove_audio(case_dir, id)?;
+    Transcript::remove(case_dir, id)?;
     case.remove_playback(case_dir, id)?;
     Ok(case)
 }
@@ -284,6 +286,7 @@ fn add_sources(case: &mut Case, dir: &Path, add: &[PathBuf], tools: &Tools) -> R
         let id = case.new_source_id(&path);
         // A removed source may have had this id and left its audio behind.
         remove_audio(dir, &id)?;
+        Transcript::remove(dir, &id)?;
         case.remove_playback(dir, &id)?;
         case.sources.push(SourceFile {
             id,
@@ -355,6 +358,7 @@ fn fingerprint_sources(
             // Gone before the new fingerprint is saved, so that the two can
             // never be taken to belong together.
             remove_audio(dir, &old.id)?;
+            Transcript::remove(dir, &old.id)?;
             let id = old.id.clone();
             case.remove_playback(dir, &id)?;
             let old = &case.sources[i];

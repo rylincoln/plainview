@@ -10,6 +10,7 @@ pub mod media;
 pub mod pipeline;
 pub mod playback;
 pub mod sync;
+pub mod transcript;
 pub mod wav;
 
 pub use error::{Error, Result};
