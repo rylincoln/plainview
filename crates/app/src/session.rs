@@ -119,9 +119,26 @@ const SELF_TEST_CLIP_S: f64 = 60.0;
 #[derive(Default)]
 struct State {
     open: Option<PathBuf>,
-    /// The case being imported into and the flag that stops it. It stays
-    /// until the import has really ended, so that no two ever write one case.
+    /// The case that is being changed and the flag that stops the work. It
+    /// stays until the work has really ended, so that no two ever write one
+    /// case.
     import: Option<(PathBuf, Arc<AtomicBool>)>,
+}
+
+/// The sole right to change the open case, held for as long as this lives.
+/// Every change to a case is made under one, long or short.
+struct Claim {
+    state: Arc<Mutex<State>>,
+    dir: PathBuf,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        // A poisoned lock still has to let go of the case.
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.import = None;
+    }
 }
 
 #[derive(Clone)]
@@ -219,17 +236,7 @@ impl Session {
         emit: impl Fn(ImportEvent) + Send + 'static,
     ) -> Res<()> {
         let tools = self.tools()?;
-        let cancel = Arc::new(AtomicBool::new(false));
-        let dir = {
-            let mut state = self.state();
-            let dir = state.open.clone().ok_or("No case is open.")?;
-            if state.import.is_some() {
-                return Err(BUSY.to_string());
-            }
-            state.import = Some((dir.clone(), cancel.clone()));
-            dir
-        };
-
+        let claim = self.claim()?;
         let session = self.clone();
         thread::spawn(move || {
             let mut last: Option<(Stage, Option<String>, Instant)> = None;
@@ -251,14 +258,11 @@ impl Session {
                     total: p.total,
                 });
             };
-            let result = import_and_sync_until(&dir, &add, &tools, &mut report, &cancel);
-
-            let still_open = {
-                let mut state = session.state();
-                state.import = None;
-                state.open.as_deref() == Some(&dir)
-            };
-            if !still_open {
+            let result =
+                import_and_sync_until(&claim.dir, &add, &tools, &mut report, &claim.cancel);
+            let dir = claim.dir.clone();
+            drop(claim);
+            if session.state().open.as_deref() != Some(&dir) {
                 return;
             }
             let view = session.view_of(&dir);
@@ -287,9 +291,9 @@ impl Session {
 
     /// Takes a video out of the open case. The video itself is left alone.
     pub fn remove_video(&self, id: &str) -> Res<CaseView> {
-        let dir = self.idle_dir()?;
-        forget_source(&dir, id).map_err(message)?;
-        self.view_of(&dir)
+        let claim = self.claim()?;
+        forget_source(&claim.dir, id).map_err(message)?;
+        self.view_after(claim)
     }
 
     /// Places a video by hand, `offset_s` seconds after the first video's
@@ -317,9 +321,9 @@ impl Session {
     /// Points a video of the open case at the file `path`, which must have
     /// the same fingerprint.
     pub fn relocate_video(&self, id: &str, path: &Path) -> Res<CaseView> {
-        let dir = self.idle_dir()?;
-        relocate_source(&dir, id, path, &mut |_, _| {}).map_err(message)?;
-        self.view_of(&dir)
+        let claim = self.claim()?;
+        relocate_source(&claim.dir, id, path, &mut |_, _| {}).map_err(message)?;
+        self.view_after(claim)
     }
 
     /// Makes a playback copy of a video of the open case, no taller than
@@ -333,27 +337,17 @@ impl Session {
         progress: &mut dyn FnMut(f64),
     ) -> Res<CaseView> {
         let tools = self.tools()?;
-        let cancel = Arc::new(AtomicBool::new(false));
-        let dir = {
-            let mut state = self.state();
-            let dir = state.open.clone().ok_or("No case is open.")?;
-            if state.import.is_some() {
-                return Err(BUSY.to_string());
-            }
-            state.import = Some((dir.clone(), cancel.clone()));
-            dir
-        };
-        let result = make_playback_copy(&dir, id, &tools, max_height, progress, &cancel);
-        self.state().import = None;
-        result.map_err(message)?;
-        self.view_of(&dir)
+        let claim = self.claim()?;
+        make_playback_copy(&claim.dir, id, &tools, max_height, progress, &claim.cancel)
+            .map_err(message)?;
+        self.view_after(claim)
     }
 
     /// Deletes a video's playback copy, so that the video itself is shown.
     pub fn drop_playback_copy(&self, id: &str) -> Res<CaseView> {
-        let dir = self.idle_dir()?;
-        drop_playback_copy(&dir, id).map_err(message)?;
-        self.view_of(&dir)
+        let claim = self.claim()?;
+        drop_playback_copy(&claim.dir, id).map_err(message)?;
+        self.view_after(claim)
     }
 
     /// The clips of the playback self-test, generated on first use and kept
@@ -411,20 +405,35 @@ impl Session {
 
     /// Changes the open case and saves it.
     fn change(&self, f: impl FnOnce(&mut Case) -> plainview_core::Result<()>) -> Res<CaseView> {
-        let dir = self.idle_dir()?;
-        let mut case = Case::open(&dir).map_err(message)?;
+        let claim = self.claim()?;
+        let mut case = Case::open(&claim.dir).map_err(message)?;
         f(&mut case).map_err(message)?;
-        case.save(&dir).map_err(message)?;
-        self.view_of(&dir)
+        case.save(&claim.dir).map_err(message)?;
+        self.view_after(claim)
     }
 
-    /// The open case's folder, if no import is running.
-    fn idle_dir(&self) -> Res<PathBuf> {
-        let state = self.state();
+    /// Takes the sole right to change the open case, or says that something
+    /// else is changing it.
+    fn claim(&self) -> Res<Claim> {
+        let mut state = self.state();
+        let dir = state.open.clone().ok_or("No case is open.")?;
         if state.import.is_some() {
             return Err(BUSY.to_string());
         }
-        state.open.clone().ok_or("No case is open.".to_string())
+        let cancel = Arc::new(AtomicBool::new(false));
+        state.import = Some((dir.clone(), cancel.clone()));
+        Ok(Claim {
+            state: self.state.clone(),
+            dir,
+            cancel,
+        })
+    }
+
+    /// The case as it stands once the work under `claim` is over.
+    fn view_after(&self, claim: Claim) -> Res<CaseView> {
+        let dir = claim.dir.clone();
+        drop(claim);
+        self.view_of(&dir)
     }
 
     fn view_of(&self, dir: &Path) -> Res<CaseView> {
@@ -497,7 +506,7 @@ fn tools_message(e: Error) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::folder_name;
+    use super::*;
 
     #[test]
     fn folder_names_are_safe_everywhere() {
@@ -507,5 +516,28 @@ mod tests {
         assert_eq!(folder_name("tab\there"), "tab here");
         assert_eq!(folder_name(" /. "), "");
         assert_eq!(folder_name("Señal 3"), "Señal 3");
+    }
+
+    #[test]
+    fn nothing_else_changes_a_case_while_it_is_claimed() {
+        let root = tempfile::tempdir().unwrap();
+        let session = Session::new(Store::new(root.path().join("app data")));
+        session.create(&root.path().join("case"), "Test").unwrap();
+
+        let claim = session.claim().unwrap();
+        assert_eq!(session.claim().err().as_deref(), Some(BUSY));
+        assert_eq!(session.set_wall_clock(None).err().as_deref(), Some(BUSY));
+        assert_eq!(session.remove_video("a").err().as_deref(), Some(BUSY));
+        assert_eq!(session.drop_playback_copy("a").err().as_deref(), Some(BUSY));
+        assert_eq!(
+            session.start_import(vec![], |_| {}).err().as_deref(),
+            Some(BUSY)
+        );
+
+        drop(claim);
+        session.set_wall_clock(None).unwrap();
+        // A change that fails lets go of the case too.
+        assert!(session.remove_video("a").is_err());
+        session.set_wall_clock(None).unwrap();
     }
 }
