@@ -77,6 +77,38 @@ pub struct Speaker {
     pub name: String,
 }
 
+/// Words of a transcript that a flag was made from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Quote {
+    /// The source whose transcript they are in.
+    pub source_id: String,
+    /// The machine's words, counted as in the reviewer's lines.
+    pub first: usize,
+    pub end: usize,
+    /// Those words as the machine had them when the flag was made. This is
+    /// how a transcript that has been made again is told from the one the
+    /// flag was made on.
+    pub heard: String,
+    /// The line as it was shown then.
+    pub text: String,
+}
+
+/// A moment the reviewer has marked, with their note.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Flag {
+    /// `f1`, `f2` and so on.
+    pub id: String,
+    /// The moment, as a position in one source's own file: it holds however
+    /// the timeline is later rearranged.
+    pub source_id: String,
+    pub local_s: f64,
+    pub note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<Quote>,
+    /// RFC 3339 UTC.
+    pub created: String,
+}
+
 /// The contents of `case.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Case {
@@ -106,6 +138,13 @@ pub struct Case {
     /// never given out again: lines may still carry it.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub speakers_made: u32,
+    /// Moments the reviewer has marked. One whose source has been removed
+    /// stays, though it has no place on the timeline.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flags: Vec<Flag>,
+    /// How many flags have ever been added.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub flags_made: u32,
     pub log: Vec<LogEntry>,
 }
 
@@ -136,6 +175,8 @@ impl Case {
             language: None,
             speakers: Vec::new(),
             speakers_made: 0,
+            flags: Vec::new(),
+            flags_made: 0,
             log: Vec::new(),
         };
         case.save(dir)?;
@@ -184,13 +225,27 @@ impl Case {
             }
         }
         for (i, speaker) in case.speakers.iter().enumerate() {
-            let number = speaker
-                .id
-                .strip_prefix('s')
-                .and_then(|n| n.parse::<u32>().ok());
-            let known = number.is_some_and(|n| n >= 1 && n <= case.speakers_made);
+            let known = is_numbered(&speaker.id, 's', case.speakers_made);
             if !known || case.speakers[..i].iter().any(|s| s.id == speaker.id) {
                 return Err(bad(format!("invalid speaker id {:?}", speaker.id)));
+            }
+        }
+        for (i, flag) in case.flags.iter().enumerate() {
+            let known = is_numbered(&flag.id, 'f', case.flags_made);
+            if !known || case.flags[..i].iter().any(|f| f.id == flag.id) {
+                return Err(bad(format!("invalid flag id {:?}", flag.id)));
+            }
+            // A flag may outlive its source, but its ids still become paths.
+            let ids = [
+                Some(&flag.source_id),
+                flag.quote.as_ref().map(|q| &q.source_id),
+            ];
+            if let Some(id) = ids.into_iter().flatten().find(|id| !is_valid_id(id)) {
+                return Err(bad(format!("invalid source id {id:?}")));
+            }
+            let placed = flag.local_s.is_finite() && flag.local_s >= 0.0;
+            if !placed || flag.quote.as_ref().is_some_and(|q| q.end <= q.first) {
+                return Err(bad(format!("flag {} points nowhere", flag.id)));
             }
         }
         Ok(case)
@@ -381,6 +436,56 @@ impl Case {
         Ok(name)
     }
 
+    /// Marks the moment `local_s` seconds into a source, with the reviewer's
+    /// note and, if it was made from a transcript line, that line. Answers
+    /// the flag's id. A moment outside the recording is [`Error::BadCase`].
+    pub fn add_flag(
+        &mut self,
+        source_id: &str,
+        local_s: f64,
+        note: &str,
+        quote: Option<Quote>,
+    ) -> Result<String> {
+        let source = self
+            .sources
+            .iter()
+            .find(|s| s.id == source_id)
+            .ok_or_else(|| Error::BadCase(format!("no source with id {source_id}")))?;
+        if !(local_s.is_finite() && local_s >= 0.0 && local_s <= source.duration_s) {
+            return Err(Error::BadCase(format!(
+                "{local_s} s is not a moment in {}",
+                source.file_name
+            )));
+        }
+        self.flags_made += 1;
+        let id = format!("f{}", self.flags_made);
+        self.flags.push(Flag {
+            id: id.clone(),
+            source_id: source_id.to_string(),
+            local_s,
+            note: note.trim().to_string(),
+            quote,
+            created: now_rfc3339(),
+        });
+        Ok(id)
+    }
+
+    /// Replaces a flag's note.
+    pub fn set_flag_note(&mut self, id: &str, note: &str) -> Result<()> {
+        match self.flags.iter_mut().find(|f| f.id == id) {
+            Some(flag) => flag.note = note.trim().to_string(),
+            None => return Err(Error::BadCase(format!("no flag with id {id}"))),
+        }
+        Ok(())
+    }
+
+    /// Takes a flag away; false if there is none with this id.
+    pub fn remove_flag(&mut self, id: &str) -> bool {
+        let before = self.flags.len();
+        self.flags.retain(|f| f.id != id);
+        self.flags.len() < before
+    }
+
     /// Says which language is spoken, or with `None` leaves it to be worked
     /// out. One that is not a two or three letter code is [`Error::BadCase`].
     pub fn set_language(&mut self, language: Option<&str>) -> Result<()> {
@@ -499,6 +604,34 @@ fn is_clock_time(at: &str) -> bool {
     (1..=days).contains(&day) && n(11..13) < 24 && n(14..16) < 60 && n(17..19) < 60
 }
 
+/// Whether `id` is `letter` followed by a number from 1 to `made`.
+fn is_numbered(id: &str, letter: char, made: u32) -> bool {
+    id.strip_prefix(letter)
+        .filter(|n| !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|n| n.parse::<u32>().ok())
+        .is_some_and(|n| n >= 1 && n <= made)
+}
+
+/// The clock time `seconds` after `at` (`YYYY-MM-DDTHH:MM:SS`), as
+/// `YYYY-MM-DD HH:MM:SS`. No time zone is involved. `None` if `at` is not
+/// such a time or the result is before 1970.
+pub fn clock_plus(at: &str, seconds: i64) -> Option<String> {
+    if !is_clock_time(at) {
+        return None;
+    }
+    let n = |range: std::ops::Range<usize>| at[range].parse::<i64>().unwrap_or(0);
+    let (year, month, day) = (n(0..4), n(5..7), n(8..10));
+    // Days since 1970 from a date, in years that start on 1 March.
+    let y = if month <= 2 { year - 1 } else { year };
+    let (era, year_of_era) = (y.div_euclid(400), y.rem_euclid(400));
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    let total = days * 86_400 + n(11..13) * 3600 + n(14..16) * 60 + n(17..19) + seconds;
+    let shown = rfc3339(u64::try_from(total).ok()?);
+    Some(shown[..19].replace('T', " "))
+}
+
 /// Creates a new file at `path` in place of whatever is there. A symlink is
 /// replaced, not followed.
 pub(crate) fn create_fresh(path: &Path) -> Result<File> {
@@ -569,5 +702,24 @@ mod tests {
         assert_eq!(rfc3339(1_798_761_599), "2026-12-31T23:59:59Z");
         // 2100 has no leap day.
         assert_eq!(rfc3339(4_107_542_400), "2100-03-01T00:00:00Z");
+    }
+
+    #[test]
+    fn a_clock_time_is_moved_by_seconds() {
+        let at = "2024-02-28T23:59:50";
+        assert_eq!(clock_plus(at, 0).unwrap(), "2024-02-28 23:59:50");
+        assert_eq!(clock_plus(at, 10).unwrap(), "2024-02-29 00:00:00");
+        assert_eq!(clock_plus(at, 86_410).unwrap(), "2024-03-01 00:00:00");
+        assert_eq!(clock_plus(at, -100).unwrap(), "2024-02-28 23:58:10");
+        assert_eq!(
+            clock_plus("2026-12-31T23:59:59", 1).unwrap(),
+            "2027-01-01 00:00:00"
+        );
+        assert_eq!(
+            clock_plus("2025-01-01T00:00:00", -1).unwrap(),
+            "2024-12-31 23:59:59"
+        );
+        assert_eq!(clock_plus("23:59", 0), None);
+        assert_eq!(clock_plus("1970-01-01T00:00:00", -1), None);
     }
 }

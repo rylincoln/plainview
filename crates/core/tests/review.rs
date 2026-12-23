@@ -3,7 +3,7 @@ use std::path::Path;
 
 use plainview_core::case::Case;
 use plainview_core::review::{
-    forget, lines_of, merge, set_speaker, set_text, split, Kept, Line, Reviewed,
+    forget, lines_of, merge, quote_of, quoted, set_speaker, set_text, split, Kept, Line, Reviewed,
 };
 use plainview_core::transcript::{Segment, Transcript, Word};
 use plainview_core::Error;
@@ -376,4 +376,71 @@ fn work_on_a_transcript_that_was_made_again_is_set_aside_not_deleted() {
     assert!(stored(dir.path()).is_none());
     assert_eq!(set_aside_files(dir.path()).len(), 2);
     forget(dir.path(), "cam").unwrap();
+}
+
+#[test]
+fn a_quote_follows_what_is_done_to_its_line_afterwards() {
+    let dir = case_with(&three_lines());
+    let quote = quote_of(dir.path(), "cam", 5).unwrap();
+    assert_eq!((quote.first, quote.end), (5, 10));
+    assert_eq!(quote.heard, "licence and papers please now.");
+    assert_eq!(quote.text, quote.heard);
+    assert_eq!(
+        quoted(dir.path(), &quote).unwrap(),
+        (quote.text.clone(), false)
+    );
+    bad(quote_of(dir.path(), "cam", 6));
+    bad(quote_of(dir.path(), "none", 0));
+
+    // Corrected after it was flagged.
+    set_text(
+        dir.path(),
+        "cam",
+        5,
+        Some("Licence and papers, please. Now."),
+    )
+    .unwrap();
+    assert_eq!(
+        quoted(dir.path(), &quote).unwrap(),
+        ("Licence and papers, please. Now.".to_string(), true)
+    );
+    // Split: both halves are still what was flagged.
+    split(dir.path(), "cam", 5, 4).unwrap();
+    assert_eq!(
+        quoted(dir.path(), &quote).unwrap().0,
+        "Licence and papers, please. Now."
+    );
+    // Joined to the line before: the whole line it is now part of.
+    set_text(dir.path(), "cam", 5, None).unwrap();
+    merge(dir.path(), "cam", 3).unwrap();
+    assert_eq!(
+        quoted(dir.path(), &quote).unwrap().0,
+        "what for? licence and papers please Now."
+    );
+}
+
+#[test]
+fn a_quote_keeps_its_own_words_when_the_transcript_is_made_again() {
+    let dir = case_with(&three_lines());
+    set_text(dir.path(), "cam", 3, Some("What is this for?")).unwrap();
+    let quote = quote_of(dir.path(), "cam", 3).unwrap();
+    assert_eq!(quote.text, "What is this for?");
+    assert_eq!(quote.heard, "what for?");
+
+    // Other words in the same places.
+    machine(vec![segment(0, &["a", "b", "c", "d", "e", "f"], 0.9)])
+        .save(dir.path())
+        .unwrap();
+    assert_eq!(
+        quoted(dir.path(), &quote).unwrap(),
+        ("What is this for?".to_string(), false)
+    );
+    // Fewer words than the quote points at.
+    machine(vec![segment(0, &["a"], 0.9)])
+        .save(dir.path())
+        .unwrap();
+    assert_eq!(quoted(dir.path(), &quote).unwrap().0, "What is this for?");
+    // No transcript at all.
+    forget(dir.path(), "cam").unwrap();
+    assert_eq!(quoted(dir.path(), &quote).unwrap().0, "What is this for?");
 }

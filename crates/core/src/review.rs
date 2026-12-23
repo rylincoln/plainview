@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::case::{
-    create_fresh, io_error, is_valid_id, now_rfc3339, remove_if_present, Case, Speaker,
+    create_fresh, io_error, is_valid_id, now_rfc3339, remove_if_present, Case, Quote, Speaker,
 };
 use crate::transcript::{written_with_spaces, Transcript, Word};
 use crate::{Error, Result};
@@ -375,6 +375,52 @@ pub fn lines_of(dir: &Path, source_id: &str) -> Result<Vec<Line>> {
     };
     let reviewed = Reviewed::open(dir, source_id)?;
     lines(&machine, reviewed.as_ref(), &Case::open(dir)?.speakers)
+}
+
+/// The line that begins with word `first` of a source's transcript, as
+/// something a flag can keep.
+pub fn quote_of(dir: &Path, source_id: &str, first: usize) -> Result<Quote> {
+    let machine = Transcript::open(dir, source_id)?
+        .ok_or_else(|| Error::BadCase(format!("{source_id} has no transcript")))?;
+    let line = lines_of(dir, source_id)?
+        .into_iter()
+        .find(|l| l.first == first)
+        .ok_or_else(|| Error::BadCase(format!("no line begins at word {first}")))?;
+    let words = Words::of(&machine);
+    Ok(Quote {
+        source_id: source_id.to_string(),
+        first: line.first,
+        end: line.end,
+        heard: words.said(line.first, line.end).join(words.joiner()),
+        text: line.text,
+    })
+}
+
+/// What a flag's quote says now, and whether any of it is the reviewer's
+/// own wording.
+///
+/// While the machine's words are the ones the flag was made on, this is the
+/// current text of the lines that cover them, so that a correction made
+/// after flagging is quoted as corrected. If the transcript has been made
+/// again or has gone, it is the text kept with the flag.
+pub fn quoted(dir: &Path, quote: &Quote) -> Result<(String, bool)> {
+    let kept = || Ok((quote.text.clone(), false));
+    let Some(machine) = Transcript::open(dir, &quote.source_id)? else {
+        return kept();
+    };
+    let words = Words::of(&machine);
+    let same = quote.first < quote.end
+        && quote.end <= words.all.len()
+        && words.said(quote.first, quote.end).join(words.joiner()) == quote.heard;
+    if !same {
+        return kept();
+    }
+    let covering: Vec<Line> = lines_of(dir, &quote.source_id)?
+        .into_iter()
+        .filter(|l| l.first < quote.end && quote.first < l.end)
+        .collect();
+    let text: Vec<&str> = covering.iter().map(|l| l.text.as_str()).collect();
+    Ok((text.join(words.joiner()), covering.iter().any(|l| l.edited)))
 }
 
 /// Makes one change to the reviewer's lines of a source and saves it. `f` is

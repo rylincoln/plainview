@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use plainview_core::case::{Case, LogEntry, PlaybackCopy, SourceFile};
+use plainview_core::case::{Case, LogEntry, PlaybackCopy, Quote, SourceFile};
 use plainview_core::correlate::DriftWindow;
 use plainview_core::drift::DriftStatus;
 use plainview_core::media::ChannelChoice;
@@ -592,5 +592,82 @@ fn a_case_without_speakers_opens_and_one_with_bad_ids_does_not() {
         json["speakers_made"] = serde_json::json!(1);
         fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
         assert!(matches!(Case::open(dir.path()), Err(Error::BadCase(_))));
+    }
+}
+
+#[test]
+fn flags_mark_moments_in_a_source_and_outlive_it() {
+    let (dir, mut case) = new_case();
+    case.sources.push(source("cam", "/videos/cam.mp4"));
+    let quote = Quote {
+        source_id: "cam".to_string(),
+        first: 3,
+        end: 5,
+        heard: "what for?".to_string(),
+        text: "What for?".to_string(),
+    };
+    assert_eq!(
+        case.add_flag("cam", 12.5, "  First.  ", None).unwrap(),
+        "f1"
+    );
+    assert_eq!(case.add_flag("cam", 90.5, "", Some(quote)).unwrap(), "f2");
+    assert_eq!(case.flags[0].note, "First.");
+    assert!(case.flags[0].created.ends_with('Z'));
+
+    for moment in [-0.1, 90.6, f64::NAN, f64::INFINITY] {
+        assert!(matches!(
+            case.add_flag("cam", moment, "", None),
+            Err(Error::BadCase(_))
+        ));
+    }
+    assert!(matches!(
+        case.add_flag("other", 1.0, "", None),
+        Err(Error::BadCase(_))
+    ));
+
+    case.set_flag_note("f2", "Second.").unwrap();
+    assert!(case.set_flag_note("f9", "x").is_err());
+    assert!(case.remove_flag("f1"));
+    assert!(!case.remove_flag("f1"));
+    // Its number is not given to another.
+    assert_eq!(case.add_flag("cam", 1.0, "", None).unwrap(), "f3");
+
+    case.save(dir.path()).unwrap();
+    assert_eq!(Case::open(dir.path()).unwrap(), case);
+
+    // The reviewer's note is not lost with the video.
+    assert!(case.remove_source("cam"));
+    assert_eq!(case.flags.len(), 2);
+    case.save(dir.path()).unwrap();
+    assert_eq!(Case::open(dir.path()).unwrap().flags.len(), 2);
+}
+
+#[test]
+fn a_case_with_flags_that_point_nowhere_is_refused() {
+    let (dir, mut case) = new_case();
+    case.sources.push(source("cam", "/videos/cam.mp4"));
+    case.add_flag("cam", 1.0, "", None).unwrap();
+    case.save(dir.path()).unwrap();
+    let path = dir.path().join("case.json");
+    let good: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+
+    let changes: [(&str, serde_json::Value); 5] = [
+        ("id", serde_json::json!("f2")),
+        ("id", serde_json::json!("f01")),
+        ("source_id", serde_json::json!("../x")),
+        ("local_s", serde_json::json!(-1.0)),
+        (
+            "quote",
+            serde_json::json!({"source_id": "cam", "first": 2, "end": 2, "heard": "", "text": ""}),
+        ),
+    ];
+    for (key, value) in changes {
+        let mut json = good.clone();
+        json["flags"][0][key] = value;
+        fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        assert!(
+            matches!(Case::open(dir.path()), Err(Error::BadCase(_))),
+            "{key}"
+        );
     }
 }
