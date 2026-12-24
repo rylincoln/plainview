@@ -14,11 +14,19 @@ cameras. It runs entirely on your own computer.
 Your videos are never changed, moved or copied, and none of your videos,
 sound or transcripts is ever sent anywhere.
 
+![The app's window: three cameras playing in step beside a transcript and a flagged moment](docs/screenshot.png)
+
+*Version 0.1.0 on a Mac. The three "cameras" are made-up sample clips: test
+patterns with a scripted conversation spoken by a computer voice.*
+
 ## Status
 
-Early development. No version has been released yet, so for now the app is
-built from source, as described below. Installers are made automatically
-when a version is tagged; see "Installers".
+Early development. The first test version, 0.1.0, is on the
+[releases page](https://github.com/rylincoln/plainview/releases), with
+installers for Windows, both kinds of Mac and Linux; see "Installers" for
+which file to take and the warning your system shows first. Nobody had run
+those installers by hand when they were published, so reports of what works
+and what does not are the most useful thing you can send.
 
 - Everything listed above is built and covered by automated tests on Linux
   and Windows, and by the same tests run on macOS.
@@ -155,6 +163,11 @@ Every release lists SHA-256 checksums of its files in `SHA256SUMS.txt`.
 2. Tag that commit `v<version>` and push the tag.
 3. When the `release` workflow has finished, read the draft release it made,
    try an installer, and publish it.
+
+The workflow drafts a release only when all four builds pass. If GitHub has
+no Apple Silicon machine free, build that disk image on a Mac with the
+commands below, and make the release by hand from it and the files attached
+to the workflow run (`gh run download`, then `gh release create`).
 
 To try the release build without a tag, start the `release` workflow by hand
 from the Actions page; it also runs on any push that changes the workflow or
