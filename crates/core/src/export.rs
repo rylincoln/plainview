@@ -17,7 +17,7 @@ use crate::case::{
     clock_plus, create_fresh, io_error, now_rfc3339, remove_if_present, Case, Flag, SourceFile,
 };
 use crate::pdf::{self, Row, COLUMNS};
-use crate::review::{self, Line, Reviewed};
+use crate::review::{self, Line, Review};
 use crate::transcript::{tracked, Transcript};
 use crate::{Error, Result};
 
@@ -217,12 +217,11 @@ fn heard(case: &Case, dir: &Path) -> Result<Vec<Heard>> {
         let Some(machine) = machine else {
             continue;
         };
-        let reviewed = Reviewed::open(dir, &source_id)?;
-        let lines = review::lines(&machine, reviewed.as_ref(), &case.speakers)?;
+        let review = Review::on(dir, machine, &case.speakers)?;
         out.push(Heard {
             source_id,
-            machine,
-            lines,
+            lines: review.lines()?,
+            machine: review.into_machine(),
         });
     }
     Ok(out)
@@ -437,18 +436,18 @@ struct Listed<'a> {
 
 /// The flags in the order of their moments, those with no moment last.
 fn listed<'a>(timed: &Timed<'a>, dir: &Path) -> Result<Vec<Listed<'a>>> {
+    let flags = &timed.case.flags;
+    let quotes: Vec<_> = flags.iter().filter_map(|f| f.quote.as_ref()).collect();
+    let mut quoted = review::quoted(dir, &quotes)?.into_iter();
     let mut out = Vec::new();
-    for flag in &timed.case.flags {
+    for flag in flags {
         let placed = timed
             .source(&flag.source_id)
             .and(timed.place(&flag.source_id));
         out.push(Listed {
             flag,
             t: placed.map(|p| p.timeline(flag.local_s)),
-            quote: match &flag.quote {
-                Some(quote) => Some(review::quoted(dir, quote)?),
-                None => None,
-            },
+            quote: flag.quote.as_ref().and_then(|_| quoted.next()),
         });
     }
     out.sort_by(|a, b| match (a.t, b.t) {

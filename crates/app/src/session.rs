@@ -606,14 +606,17 @@ impl Session {
     pub fn quotes(&self) -> Res<BTreeMap<String, QuoteView>> {
         let dir = self.state().open.clone().ok_or("No case is open.")?;
         let case = Case::open(&dir).map_err(message)?;
-        let mut out = BTreeMap::new();
-        for flag in &case.flags {
-            if let Some(quote) = &flag.quote {
-                let (text, corrected) = review::quoted(&dir, quote).map_err(message)?;
-                out.insert(flag.id.clone(), QuoteView { text, corrected });
-            }
-        }
-        Ok(out)
+        let (ids, quotes): (Vec<_>, Vec<_>) = case
+            .flags
+            .iter()
+            .filter_map(|f| f.quote.as_ref().map(|q| (f.id.clone(), q)))
+            .unzip();
+        let now = review::quoted(&dir, &quotes).map_err(message)?;
+        Ok(ids
+            .into_iter()
+            .zip(now)
+            .map(|(id, (text, corrected))| (id, QuoteView { text, corrected }))
+            .collect())
     }
 
     /// Writes a transcript or the list of flags of the open case to the

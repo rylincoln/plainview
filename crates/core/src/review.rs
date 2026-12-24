@@ -404,12 +404,7 @@ fn placed(words: &Words, aside: &Reviewed) -> (Vec<Kept>, Weighed) {
 /// What [`put_back`] would do with the set-aside work called `name`. Nothing
 /// is written.
 pub fn weigh(dir: &Path, source_id: &str, name: &str) -> Result<Weighed> {
-    let (_, aside) = aside(dir, source_id, name)?;
-    let machine = Transcript::open(dir, source_id)?
-        .ok_or_else(|| Error::BadCase(format!("{source_id} has no transcript")))?;
-    let (_, mut weighed) = placed(&Words::of(&machine), &aside);
-    weighed.replaces = has_work(dir, source_id);
-    Ok(weighed)
+    open(dir, source_id)?.weigh(name)
 }
 
 /// Puts the set-aside work called `name` back on a source's transcript as
@@ -418,47 +413,7 @@ pub fn weigh(dir: &Path, source_id: &str, name: &str) -> Result<Weighed> {
 /// [`Weighed::left`], and the file stays for it. Work on the transcript now
 /// is set aside in its turn, so this can be undone the same way.
 pub fn put_back(dir: &Path, source_id: &str, name: &str) -> Result<(Weighed, Vec<Line>)> {
-    let case = Case::open(dir)?;
-    let (path, aside) = aside(dir, source_id, name)?;
-    let machine = Transcript::open(dir, source_id)?
-        .ok_or_else(|| Error::BadCase(format!("{source_id} has no transcript")))?;
-    let words = Words::of(&machine);
-    let (kept, mut weighed) = placed(&words, &aside);
-    if weighed.fits + weighed.shaped == 0 {
-        return Err(Error::BadCase(
-            "none of that work fits the transcript as it now is".to_string(),
-        ));
-    }
-    // Checked before it is written, as a file that came from disk is.
-    let shown = words
-        .whole(&kept)?
-        .iter()
-        .map(|line| words.line(line, &case.speakers))
-        .collect();
-    let now = set_aside_to(dir, source_id)?;
-    weighed.replaces = now.is_some();
-    let saved = Reviewed {
-        schema_version: SCHEMA_VERSION,
-        source_id: source_id.to_string(),
-        sha256: machine.sha256.clone(),
-        model: machine.model.clone(),
-        language: machine.language.clone(),
-        lines: kept,
-    }
-    .save(dir);
-    if let Err(e) = saved {
-        // The work that was in use stays in use.
-        if let Some(now) = now {
-            let _ = fs::rename(now, Reviewed::path(dir, source_id));
-        }
-        return Err(e);
-    }
-    if weighed.left.is_empty() {
-        // All of it is in use again, so it is no longer offered; the file
-        // itself is kept. If it cannot be renamed it is only offered again.
-        let _ = fs::rename(&path, path.with_file_name(name.replace(ASIDE, PUT_BACK)));
-    }
-    Ok((weighed, shown))
+    open(dir, source_id)?.put_back(name)
 }
 
 /// Deletes a source's machine transcript in `dir` and sets the reviewer's
@@ -684,124 +639,247 @@ impl<'a> Words<'a> {
     }
 }
 
-/// The lines of `machine` as the reviewer has them. Work made on top of
-/// another transcript than this one is passed over.
-pub fn lines(
-    machine: &Transcript,
-    reviewed: Option<&Reviewed>,
-    speakers: &[Speaker],
-) -> Result<Vec<Line>> {
-    let words = Words::of(machine);
-    let kept = reviewed
-        .filter(|r| r.is_on(machine))
-        .map_or(&[][..], |r| &r.lines);
-    Ok(words
-        .whole(kept)?
-        .iter()
-        .map(|line| words.line(line, speakers))
-        .collect())
+/// One source's transcript as the reviewer has it: the machine's words with
+/// the reviewer's lines on top, read once. Whatever is asked of a reviewed
+/// transcript is asked of this, and it is the one place that writes one.
+pub struct Review {
+    dir: PathBuf,
+    machine: Transcript,
+    /// The reviewer's lines on this transcript, in order; none if there are
+    /// none or they were made on top of another transcript.
+    kept: Vec<Kept>,
+    /// Whether there is a file of work made on top of another transcript:
+    /// passed over when reading, set aside by the next change.
+    stale: bool,
+    speakers: Vec<Speaker>,
+}
+
+impl Review {
+    /// The transcript of a source in the case in `dir`; `None` if it has not
+    /// been started. Nothing is written.
+    pub fn open(dir: &Path, source_id: &str) -> Result<Option<Review>> {
+        let Some(machine) = Transcript::open(dir, source_id)? else {
+            return Ok(None);
+        };
+        Review::on(dir, machine, &Case::open(dir)?.speakers).map(Some)
+    }
+
+    /// [`Review::open`] for a caller that has read the machine transcript
+    /// and the case's speakers already.
+    pub fn on(dir: &Path, machine: Transcript, speakers: &[Speaker]) -> Result<Review> {
+        let reviewed = Reviewed::open(dir, &machine.source_id)?;
+        let stale = reviewed.as_ref().is_some_and(|r| !r.is_on(&machine));
+        Ok(Review {
+            dir: dir.to_path_buf(),
+            kept: reviewed
+                .filter(|_| !stale)
+                .map_or_else(Vec::new, |r| r.lines),
+            stale,
+            machine,
+            speakers: speakers.to_vec(),
+        })
+    }
+
+    /// The machine's transcript underneath.
+    pub fn into_machine(self) -> Transcript {
+        self.machine
+    }
+
+    fn source_id(&self) -> &str {
+        &self.machine.source_id
+    }
+
+    /// `kept` as lines to show; an error if it does not fit the transcript.
+    fn shown(&self, words: &Words, kept: &[Kept]) -> Result<Vec<Line>> {
+        Ok(words
+            .whole(kept)?
+            .iter()
+            .map(|line| words.line(line, &self.speakers))
+            .collect())
+    }
+
+    /// The lines as the reviewer has them.
+    pub fn lines(&self) -> Result<Vec<Line>> {
+        self.shown(&Words::of(&self.machine), &self.kept)
+    }
+
+    /// The line that begins with word `first`, as something a flag can keep.
+    pub fn quote_of(&self, first: usize) -> Result<Quote> {
+        let line = self
+            .lines()?
+            .into_iter()
+            .find(|l| l.first == first)
+            .ok_or_else(|| Error::BadCase(format!("no line begins at word {first}")))?;
+        Ok(Quote {
+            source_id: self.source_id().to_string(),
+            first: line.first,
+            end: line.end,
+            heard: Words::of(&self.machine).heard(line.first, line.end),
+            text: line.text,
+        })
+    }
+
+    /// What `quote` says now and whether any of it is the reviewer's own
+    /// wording; `None` if the machine's words are no longer the ones it was
+    /// made on.
+    fn quoted(&self, quote: &Quote) -> Result<Option<(String, bool)>> {
+        let words = Words::of(&self.machine);
+        let same = quote.first < quote.end
+            && quote.end <= words.all.len()
+            && words.heard(quote.first, quote.end) == quote.heard;
+        if !same {
+            return Ok(None);
+        }
+        let covering: Vec<Line> = self
+            .lines()?
+            .into_iter()
+            .filter(|l| l.first < quote.end && quote.first < l.end)
+            .collect();
+        let text: Vec<&str> = covering.iter().map(|l| l.text.as_str()).collect();
+        Ok(Some((
+            text.join(words.joiner()),
+            covering.iter().any(|l| l.edited),
+        )))
+    }
+
+    /// Makes `kept` the reviewer's lines and answers them as shown: the one
+    /// place a reviewed transcript is written. They are checked first, as
+    /// strictly as a file read from disk. Work made on another transcript is
+    /// set aside, and with `aside` so is the work on this one; the answer
+    /// says whether any was. If the new lines cannot be saved, what was set
+    /// aside is put back in use.
+    fn store(&mut self, kept: Vec<Kept>, aside: bool) -> Result<(Vec<Line>, bool)> {
+        let shown = self.shown(&Words::of(&self.machine), &kept)?;
+        let (dir, id) = (self.dir.clone(), self.source_id().to_string());
+        let moved = if aside || self.stale {
+            set_aside_to(&dir, &id)?
+        } else {
+            None
+        };
+        let saved = if kept.is_empty() {
+            remove_if_present(&Reviewed::path(&dir, &id))
+        } else if moved.is_some() || kept != self.kept {
+            Reviewed {
+                schema_version: SCHEMA_VERSION,
+                source_id: id.clone(),
+                sha256: self.machine.sha256.clone(),
+                model: self.machine.model.clone(),
+                language: self.machine.language.clone(),
+                lines: kept.clone(),
+            }
+            .save(&dir)
+        } else {
+            Ok(())
+        };
+        if let Err(e) = saved {
+            if let Some(moved) = &moved {
+                let _ = fs::rename(moved, Reviewed::path(&dir, &id));
+            }
+            return Err(e);
+        }
+        self.kept = kept;
+        self.stale = false;
+        Ok((shown, moved.is_some()))
+    }
+
+    /// Makes one change to the reviewer's lines and saves it. `f` is given
+    /// every line, touched or not, and may alter the list.
+    fn change(
+        &mut self,
+        f: impl FnOnce(&Words, &mut Vec<Kept>, &[Speaker]) -> Result<()>,
+    ) -> Result<Vec<Line>> {
+        let kept = {
+            let words = Words::of(&self.machine);
+            let mut all = words.whole(&self.kept)?;
+            f(&words, &mut all, &self.speakers)?;
+            words.to_keep(all)
+        };
+        Ok(self.store(kept, false)?.0)
+    }
+
+    /// What [`Review::put_back`] would do. Nothing is written.
+    fn weigh(&self, name: &str) -> Result<Weighed> {
+        let (_, aside) = aside(&self.dir, self.source_id(), name)?;
+        let (_, mut weighed) = placed(&Words::of(&self.machine), &aside);
+        weighed.replaces = has_work(&self.dir, self.source_id());
+        Ok(weighed)
+    }
+
+    fn put_back(&mut self, name: &str) -> Result<(Weighed, Vec<Line>)> {
+        let (path, aside) = aside(&self.dir, self.source_id(), name)?;
+        let (kept, mut weighed) = placed(&Words::of(&self.machine), &aside);
+        if weighed.fits + weighed.shaped == 0 {
+            return Err(Error::BadCase(
+                "none of that work fits the transcript as it now is".to_string(),
+            ));
+        }
+        let (shown, replaced) = self.store(kept, true)?;
+        weighed.replaces = replaced;
+        if weighed.left.is_empty() {
+            // All of it is in use again, so it is no longer offered; the file
+            // itself is kept. If it cannot be renamed it is only offered again.
+            let _ = fs::rename(&path, path.with_file_name(name.replace(ASIDE, PUT_BACK)));
+        }
+        Ok((weighed, shown))
+    }
+}
+
+/// The transcript of a source, which must have been started.
+fn open(dir: &Path, source_id: &str) -> Result<Review> {
+    Review::open(dir, source_id)?
+        .ok_or_else(|| Error::BadCase(format!("{source_id} has no transcript")))
 }
 
 /// The lines of a source's transcript in the case in `dir`; none if it has
 /// not been started. Nothing is written.
 pub fn lines_of(dir: &Path, source_id: &str) -> Result<Vec<Line>> {
-    let Some(machine) = Transcript::open(dir, source_id)? else {
-        return Ok(Vec::new());
-    };
-    let reviewed = Reviewed::open(dir, source_id)?;
-    lines(&machine, reviewed.as_ref(), &Case::open(dir)?.speakers)
+    match Review::open(dir, source_id)? {
+        Some(review) => review.lines(),
+        None => Ok(Vec::new()),
+    }
 }
 
 /// The line that begins with word `first` of a source's transcript, as
 /// something a flag can keep.
 pub fn quote_of(dir: &Path, source_id: &str, first: usize) -> Result<Quote> {
-    let machine = Transcript::open(dir, source_id)?
-        .ok_or_else(|| Error::BadCase(format!("{source_id} has no transcript")))?;
-    let line = lines_of(dir, source_id)?
-        .into_iter()
-        .find(|l| l.first == first)
-        .ok_or_else(|| Error::BadCase(format!("no line begins at word {first}")))?;
-    let words = Words::of(&machine);
-    Ok(Quote {
-        source_id: source_id.to_string(),
-        first: line.first,
-        end: line.end,
-        heard: words.heard(line.first, line.end),
-        text: line.text,
-    })
+    open(dir, source_id)?.quote_of(first)
 }
 
-/// What a flag's quote says now, and whether any of it is the reviewer's
-/// own wording.
+/// What each of `quotes` says now, and whether any of it is the reviewer's
+/// own wording, in the same order. Each transcript is read once, however
+/// many of the quotes are from it.
 ///
-/// While the machine's words are the ones the flag was made on, this is the
+/// While the machine's words are the ones a flag was made on, this is the
 /// current text of the lines that cover them, so that a correction made
 /// after flagging is quoted as corrected. If the transcript has been made
 /// again or has gone, it is the text kept with the flag.
-pub fn quoted(dir: &Path, quote: &Quote) -> Result<(String, bool)> {
-    let kept = || Ok((quote.text.clone(), false));
-    let Some(machine) = Transcript::open(dir, &quote.source_id)? else {
-        return kept();
-    };
-    let words = Words::of(&machine);
-    let same = quote.first < quote.end
-        && quote.end <= words.all.len()
-        && words.heard(quote.first, quote.end) == quote.heard;
-    if !same {
-        return kept();
+pub fn quoted(dir: &Path, quotes: &[&Quote]) -> Result<Vec<(String, bool)>> {
+    let mut read: Vec<(&str, Option<Review>)> = Vec::new();
+    let mut out = Vec::new();
+    for quote in quotes {
+        let at = match read.iter().position(|(id, _)| *id == quote.source_id) {
+            Some(at) => at,
+            None => {
+                read.push((&quote.source_id, Review::open(dir, &quote.source_id)?));
+                read.len() - 1
+            }
+        };
+        let now = match &read[at].1 {
+            Some(review) => review.quoted(quote)?,
+            None => None,
+        };
+        out.push(now.unwrap_or_else(|| (quote.text.clone(), false)));
     }
-    let covering: Vec<Line> = lines_of(dir, &quote.source_id)?
-        .into_iter()
-        .filter(|l| l.first < quote.end && quote.first < l.end)
-        .collect();
-    let text: Vec<&str> = covering.iter().map(|l| l.text.as_str()).collect();
-    Ok((text.join(words.joiner()), covering.iter().any(|l| l.edited)))
+    Ok(out)
 }
 
-/// Makes one change to the reviewer's lines of a source and saves it. `f` is
-/// given every line, touched or not, and may alter the list.
+/// Makes one change to the reviewer's lines of a source and saves it.
 fn change(
     dir: &Path,
     source_id: &str,
-    f: impl FnOnce(&Words, &mut Vec<Kept>, &Case) -> Result<()>,
+    f: impl FnOnce(&Words, &mut Vec<Kept>, &[Speaker]) -> Result<()>,
 ) -> Result<Vec<Line>> {
-    let case = Case::open(dir)?;
-    let machine = Transcript::open(dir, source_id)?
-        .ok_or_else(|| Error::BadCase(format!("{source_id} has no transcript")))?;
-    let words = Words::of(&machine);
-    let before = match Reviewed::open(dir, source_id)? {
-        Some(reviewed) if reviewed.is_on(&machine) => reviewed.lines,
-        // Made on top of a transcript that has since been made again.
-        Some(_) => {
-            set_aside(dir, source_id)?;
-            Vec::new()
-        }
-        None => Vec::new(),
-    };
-    let mut all = words.whole(&before)?;
-    f(&words, &mut all, &case)?;
-
-    let kept = words.to_keep(all);
-    // Checked before it is written, as a file that came from disk is.
-    let shown = words
-        .whole(&kept)?
-        .iter()
-        .map(|line| words.line(line, &case.speakers))
-        .collect();
-    if kept.is_empty() {
-        remove_if_present(&Reviewed::path(dir, source_id))?;
-    } else if kept != before {
-        Reviewed {
-            schema_version: SCHEMA_VERSION,
-            source_id: source_id.to_string(),
-            sha256: machine.sha256.clone(),
-            model: machine.model.clone(),
-            language: machine.language.clone(),
-            lines: kept,
-        }
-        .save(dir)?;
-    }
-    Ok(shown)
+    open(dir, source_id)?.change(f)
 }
 
 /// Where the line that begins with word `first` is in `all`.
@@ -835,8 +913,8 @@ pub fn set_speaker(
     firsts: &[usize],
     speaker: Option<&str>,
 ) -> Result<Vec<Line>> {
-    change(dir, source_id, |_, all, case| {
-        if let Some(id) = speaker.filter(|id| !case.speakers.iter().any(|s| s.id == *id)) {
+    change(dir, source_id, |_, all, speakers| {
+        if let Some(id) = speaker.filter(|id| !speakers.iter().any(|s| s.id == *id)) {
             return Err(Error::BadCase(format!("no speaker with id {id}")));
         }
         for &first in firsts {

@@ -1,10 +1,10 @@
 use std::fs;
 use std::path::Path;
 
-use plainview_core::case::Case;
+use plainview_core::case::{Case, Quote};
 use plainview_core::review::{
-    asides, forget, lines_of, merge, put_back, quote_of, quoted, set_speaker, set_text, split,
-    weigh, Kept, Left, Line, Reviewed,
+    asides, forget, lines_of, merge, put_back, quote_of, quoted as quoted_all, set_speaker,
+    set_text, split, weigh, Kept, Left, Line, Reviewed,
 };
 use plainview_core::transcript::{Segment, Transcript, Word};
 use plainview_core::Error;
@@ -71,6 +71,11 @@ fn texts(lines: &[Line]) -> Vec<&str> {
 
 fn stored(dir: &Path) -> Option<Reviewed> {
     Reviewed::open(dir, "cam").unwrap()
+}
+
+/// What one quote says now.
+fn quoted(dir: &Path, quote: &Quote) -> plainview_core::Result<(String, bool)> {
+    Ok(quoted_all(dir, &[quote])?.remove(0))
 }
 
 fn bad<T: std::fmt::Debug>(result: plainview_core::Result<T>) {
@@ -678,4 +683,57 @@ fn only_a_sources_own_set_aside_files_can_be_named() {
     bad(weigh(dir.path(), "ca", &name));
     assert!(asides(dir.path(), "other").unwrap().is_empty());
     assert!(weigh(dir.path(), "cam", &name).is_ok());
+}
+
+#[test]
+fn work_in_use_stays_in_use_when_put_back_work_cannot_be_saved() {
+    let dir = case_with(&three_lines());
+    set_text(dir.path(), "cam", 0, Some("First go.")).unwrap();
+    forget(dir.path(), "cam").unwrap();
+    three_lines().save(dir.path()).unwrap();
+    set_text(dir.path(), "cam", 0, Some("Second go.")).unwrap();
+    let name = asides(dir.path(), "cam").unwrap()[0].name.clone();
+    let present = stored(dir.path()).unwrap();
+
+    // Something is in the way of the file the new lines are first written to.
+    let reviewed = dir.path().join("transcripts").join("reviewed");
+    let blocked = reviewed.join("cam.json.tmp");
+    fs::create_dir(&blocked).unwrap();
+    fs::write(blocked.join("in the way"), b"x").unwrap();
+
+    assert!(put_back(dir.path(), "cam", &name).is_err());
+    assert_eq!(stored(dir.path()).unwrap(), present);
+    assert_eq!(
+        texts(&lines_of(dir.path(), "cam").unwrap())[0],
+        "Second go."
+    );
+    let listed = asides(dir.path(), "cam").unwrap();
+    assert_eq!((listed.len(), listed[0].name.as_str()), (1, name.as_str()));
+
+    // With the way clear it goes back as usual.
+    fs::remove_dir_all(&blocked).unwrap();
+    let (_, lines) = put_back(dir.path(), "cam", &name).unwrap();
+    assert_eq!(texts(&lines)[0], "First go.");
+}
+
+#[test]
+fn several_quotes_are_answered_in_order_whatever_they_are_from() {
+    let dir = case_with(&three_lines());
+    let first = quote_of(dir.path(), "cam", 0).unwrap();
+    let second = quote_of(dir.path(), "cam", 3).unwrap();
+    let mut gone = first.clone();
+    gone.source_id = "other".to_string();
+    gone.text = "kept with the flag".to_string();
+    set_text(dir.path(), "cam", 3, Some("What is this for?")).unwrap();
+
+    assert_eq!(
+        quoted_all(dir.path(), &[&second, &gone, &first, &second]).unwrap(),
+        [
+            ("What is this for?".to_string(), true),
+            ("kept with the flag".to_string(), false),
+            ("stop the car.".to_string(), false),
+            ("What is this for?".to_string(), true),
+        ]
+    );
+    assert!(quoted_all(dir.path(), &[]).unwrap().is_empty());
 }
