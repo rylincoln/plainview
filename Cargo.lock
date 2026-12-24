@@ -2461,7 +2461,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "plainview-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "plainview-core",
  "plainview-speech",
@@ -2477,7 +2477,7 @@ dependencies = [
 
 [[package]]
 name = "plainview-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "plainview-core",
@@ -2490,7 +2490,7 @@ dependencies = [
 
 [[package]]
 name = "plainview-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hound",
  "rand",
@@ -2504,7 +2504,7 @@ dependencies = [
 
 [[package]]
 name = "plainview-speech"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "plainview-core",
  "tempfile",

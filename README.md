@@ -21,7 +21,7 @@ patterns with a scripted conversation spoken by a computer voice.*
 
 ## Status
 
-Early development. The first test version, 0.1.0, is on the
+Early development. Test versions, 0.2.0 the newest, are on the
 [releases page](https://github.com/rylincoln/plainview/releases), with
 installers for Windows, both kinds of Mac and Linux; see "Installers" for
 which file to take and the warning your system shows first. Nobody had run
