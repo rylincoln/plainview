@@ -8,13 +8,13 @@ use tauri::ipc::Invoke;
 use tauri::{App, AppHandle, Emitter, Manager, State};
 
 use plainview_core::export::{Format, What};
-use plainview_core::review::Line;
+use plainview_core::review::{Aside, Line, Weighed};
 use plainview_core::transcript::Transcriber;
 use plainview_speech::Whisper;
 
 use crate::models::ModelView;
 use crate::session::{
-    CaseView, ClockReading, ImportEvent, QuoteView, RecentView, Res, SelfTestSet, Session,
+    CaseView, ClockReading, ImportEvent, PutBack, QuoteView, RecentView, Res, SelfTestSet, Session,
     SpeechEvent, SpeechView,
 };
 use crate::store::{Settings, Store};
@@ -107,6 +107,9 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         label_lines,
         split_line,
         merge_line,
+        set_aside,
+        weigh_set_aside,
+        put_back,
         add_speaker,
         rename_speaker,
         remove_speaker,
@@ -344,6 +347,21 @@ fn split_line(session: State<Session>, id: String, first: usize, before: usize) 
 #[tauri::command(async)]
 fn merge_line(session: State<Session>, id: String, first: usize) -> Res<Vec<Line>> {
     session.merge_line(&id, first)
+}
+
+#[tauri::command(async)]
+fn set_aside(session: State<Session>, id: String) -> Res<Vec<Aside>> {
+    session.set_aside(&id)
+}
+
+#[tauri::command(async)]
+fn weigh_set_aside(session: State<Session>, id: String, name: String) -> Res<Weighed> {
+    session.weigh_set_aside(&id, &name)
+}
+
+#[tauri::command(async)]
+fn put_back(session: State<Session>, id: String, name: String) -> Res<PutBack> {
+    session.put_back(&id, &name)
 }
 
 #[tauri::command(async)]

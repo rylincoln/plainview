@@ -1,8 +1,9 @@
 import { ask } from "@tauri-apps/plugin-dialog";
 import { type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
-import type { CaseView } from "./api";
+import type { Aside, CaseView } from "./api";
 import type { CaseStore, Speech } from "./caseStore";
 import type { Player } from "./player";
+import { SetAsideDialog } from "./SetAsideDialog";
 import { SpeakersDialog } from "./SpeakersDialog";
 import { text } from "./text";
 import { type Camera, hms } from "./timeline";
@@ -49,6 +50,18 @@ export function TranscriptPanel({ view, cams, player, store, speech, onModels, o
   const [draft, setDraft] = useState("");
   const [splitting, setSplitting] = useState<number | null>(null);
   const [naming, setNaming] = useState(false);
+  // Work set aside when this transcript was made again. It is looked for
+  // again whenever the lines change, which putting it back makes them do.
+  const [aside, setAside] = useState<Aside[]>([]);
+  const [restoring, setRestoring] = useState(false);
+  useEffect(() => {
+    let wanted = true;
+    setAside([]);
+    if (sourceId && heard?.length) void store.setAside(sourceId).then((found) => wanted && setAside(found));
+    return () => {
+      wanted = false;
+    };
+  }, [store, sourceId, heard]);
   useEffect(() => {
     setAt(0);
     setPicks([]);
@@ -191,6 +204,12 @@ export function TranscriptPanel({ view, cams, player, store, speech, onModels, o
           </div>
         </>
       )}
+      {aside.length > 0 && track?.complete && !speech?.running && (
+        <div className="row">
+          <span className="note grow">{text.setAside.offer}</span>
+          <button onClick={() => setRestoring(true)}>{text.setAside.open}</button>
+        </div>
+      )}
       {chosen.length > 0 && sourceId && (
         <div className="row bar">
           {chosen.length > 1 && <span className="note">{text.speech.picked(chosen.length)}</span>}
@@ -325,6 +344,15 @@ export function TranscriptPanel({ view, cams, player, store, speech, onModels, o
         </div>
       )}
       {naming && <SpeakersDialog store={store} speakers={speakers} onClose={() => setNaming(false)} />}
+      {restoring && sourceId && (
+        <SetAsideDialog
+          store={store}
+          sourceId={sourceId}
+          aside={aside}
+          speakers={speakers}
+          onClose={() => setRestoring(false)}
+        />
+      )}
     </div>
   );
 }

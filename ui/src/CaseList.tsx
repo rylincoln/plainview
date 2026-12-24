@@ -75,7 +75,7 @@ export function CaseList({ onOpen, onError, onSelfTest }: Props) {
       {update && (
         <div className="card">
           <div className="row">
-            <strong className="grow">{text.updates.available(update.version)}</strong>
+            <strong className="grow">{text.updates.available(update.version, update.test)}</strong>
             <button
               onClick={() => {
                 asked = Promise.resolve(null);

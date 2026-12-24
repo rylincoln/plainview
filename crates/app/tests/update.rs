@@ -43,7 +43,7 @@ fn serve(status: &str, body: &str) -> Server {
     Server { url, requests }
 }
 
-const PAGE: &str = "https://example.invalid/releases/latest";
+const PAGE: &str = "https://example.invalid/releases";
 
 fn ask(server: &Server, current: &str) -> Result<Option<Update>, String> {
     check_at(&server.url, current, "tester/1.0", PAGE)
@@ -76,7 +76,7 @@ fn versions_are_compared_number_by_number() {
 fn the_place_to_ask_is_worked_out_from_the_repository() {
     assert_eq!(
         api_url("https://github.com/someone/viewer").as_deref(),
-        Some("https://api.github.com/repos/someone/viewer/releases/latest")
+        Some("https://api.github.com/repos/someone/viewer/releases?per_page=30")
     );
     assert!(api_url("https://github.com/someone/viewer/").is_some());
     for bad in [
@@ -95,10 +95,11 @@ fn the_place_to_ask_is_worked_out_from_the_repository() {
 fn a_newer_release_is_told_of_and_the_request_says_nothing_else() {
     let server = serve(
         "200 OK",
-        r#"{"tag_name": "v0.2.0", "html_url": "https://elsewhere.invalid/x"}"#,
+        r#"[{"tag_name": "v0.2.0", "html_url": "https://elsewhere.invalid/x"}]"#,
     );
     let update = ask(&server, "0.1.0").unwrap().unwrap();
     assert_eq!(update.version, "0.2.0");
+    assert!(!update.test);
     // The page is the one the app was built with, not one the answer names.
     assert_eq!(update.url, PAGE);
 
@@ -112,19 +113,40 @@ fn a_newer_release_is_told_of_and_the_request_says_nothing_else() {
 }
 
 #[test]
+fn test_versions_count_and_the_highest_version_is_the_one_offered() {
+    // Newest first, as GitHub lists them, but that order is not relied on.
+    let server = serve(
+        "200 OK",
+        r#"[
+            {"tag_name": "v0.3.0", "draft": true},
+            {"tag_name": "v0.2.1", "prerelease": false},
+            {"tag_name": "v0.2.2", "prerelease": true},
+            {"tag_name": "v0.2.0", "prerelease": true}
+        ]"#,
+    );
+    let update = ask(&server, "0.1.0").unwrap().unwrap();
+    assert_eq!((update.version.as_str(), update.test), ("0.2.2", true));
+    let update = ask(&server, "0.2.1").unwrap().unwrap();
+    assert_eq!(update.version, "0.2.2");
+    assert_eq!(ask(&server, "0.2.2"), Ok(None));
+}
+
+#[test]
 fn nothing_newer_and_odd_answers_offer_nothing() {
     for body in [
-        r#"{"tag_name": "v0.1.0"}"#,
-        r#"{"tag_name": "v0.0.9"}"#,
-        r#"{"tag_name": "v0.2.0-beta"}"#,
-        r#"{"tag_name": 7}"#,
-        r#"{}"#,
+        r#"[{"tag_name": "v0.1.0"}]"#,
+        r#"[{"tag_name": "v0.0.9"}, {"tag_name": "v0.1.0"}]"#,
+        r#"[{"tag_name": "v0.2.0-beta"}]"#,
+        r#"[{"tag_name": "v0.2.0", "draft": true}]"#,
+        r#"[{"tag_name": 7}, {}, 3]"#,
+        r#"[]"#,
     ] {
         assert_eq!(ask(&serve("200 OK", body), "0.1.0"), Ok(None), "{body}");
     }
     // No release has been made yet.
     assert_eq!(ask(&serve("404 Not Found", "{}"), "0.1.0"), Ok(None));
     assert!(ask(&serve("200 OK", "<html>"), "0.1.0").is_err());
+    assert!(ask(&serve("200 OK", "{}"), "0.1.0").is_err());
     assert!(ask(&serve("403 Forbidden", "{}"), "0.1.0").is_err());
     assert!(check_at("http://127.0.0.1:1/latest", "0.1.0", "tester/1.0", PAGE).is_err());
 }
@@ -133,7 +155,7 @@ fn nothing_newer_and_odd_answers_offer_nothing() {
 fn nothing_is_asked_until_the_user_has_said_yes() {
     let root = tempdir().unwrap();
     let session = Session::new(Store::new(root.path().join("app data")));
-    let server = serve("200 OK", r#"{"tag_name": "v9.0.0"}"#);
+    let server = serve("200 OK", r#"[{"tag_name": "v9.0.0"}]"#);
     let ask = || session.check_update_at(&server.url, "0.1.0", "tester/1.0", PAGE);
 
     // Not yet answered.

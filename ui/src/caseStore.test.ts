@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import type { CaseView, Flag, ImportEvent, Line, ModelView, QuoteNow, SourceFile, SpeechEvent, SpeechView } from "./api";
+import type {
+  Aside,
+  CaseView,
+  Flag,
+  ImportEvent,
+  Line,
+  ModelView,
+  QuoteNow,
+  SourceFile,
+  SpeechEvent,
+  SpeechView,
+  Weighed,
+} from "./api";
 import { type Backend, CaseStore, type Probe } from "./caseStore";
 
 function source(id: string): SourceFile {
@@ -119,6 +131,17 @@ class Fake implements Backend {
     this.reviewed(`label ${id} ${firsts.join(",")} ${speaker}`, id);
   splitLine = (id: string, first: number, before: number) => this.reviewed(`split ${id} ${first} ${before}`, id);
   mergeLine = (id: string, first: number) => this.reviewed(`merge ${id} ${first}`, id);
+  aside: Promise<Aside[]> = Promise.resolve([]);
+  weighed: Weighed = { fits: 1, unchecked: 0, left: [], replaces: false };
+  setAside = (_id: string) => this.aside;
+  weighSetAside = async (id: string, name: string) => {
+    this.calls.push(`weigh ${id} ${name}`);
+    return this.weighed;
+  };
+  putBack = async (id: string, name: string) => ({
+    done: this.weighed,
+    lines: await this.reviewed(`put back ${id} ${name}`, id),
+  });
   addSpeaker = (name: string) => this.answer(`add speaker ${name}`);
   renameSpeaker = (id: string, name: string) => this.answer(`rename speaker ${id} ${name}`);
   removeSpeaker = (id: string) => this.answer(`remove speaker ${id}`);
@@ -535,6 +558,33 @@ describe("transcripts", () => {
     expect(await store.editLine("a", 9, "x")).toBe(false);
     expect(store.state.lines).toBe(before);
     expect(store.state.error).toMatch(/word 9/);
+  });
+
+  it("puts set-aside work back and shows the lines it leaves", async () => {
+    const { fake, store } = ready((fake) => {
+      fake.speech = { running: false, tracks: [track(600)] };
+      fake.made.set("a", linesOf(2));
+    });
+    await settle();
+    fake.calls = [];
+    fake.aside = Promise.resolve([{ name: "a.1.set-aside.json", when: "2026-01-02T03:04:05Z", lines: 1 }]);
+
+    expect((await store.setAside("a")).map((a) => a.lines)).toEqual([1]);
+    expect(await store.weighSetAside("a", "a.1.set-aside.json")).toEqual(fake.weighed);
+    // Weighing changes nothing that is shown.
+    expect(store.state.lines.a[0].edited).toBe(false);
+
+    fake.review = Promise.resolve(linesOf(2, { edited: true }));
+    expect(await store.putBack("a", "a.1.set-aside.json")).toEqual(fake.weighed);
+    expect(fake.calls).toEqual(["weigh a a.1.set-aside.json", "put back a a.1.set-aside.json"]);
+    expect(store.state.lines.a[0].edited).toBe(true);
+
+    // Refused: nothing is said to have gone back, and a list that cannot be read is empty.
+    fake.review = Promise.reject("none of that work fits");
+    expect(await store.putBack("a", "a.1.set-aside.json")).toBeNull();
+    expect(store.state.error).toMatch(/none of that work/);
+    fake.aside = Promise.reject("unreadable");
+    expect(await store.setAside("a")).toEqual([]);
   });
 
   it("do not go back to an older answer that comes late", async () => {

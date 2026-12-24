@@ -36,6 +36,19 @@ pub struct Kept {
     /// A speaker's id from `case.json`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speaker: Option<String>,
+    /// The machine's words the line is made of, as they read when it was
+    /// saved. They are what lets work that was set aside be put back on a
+    /// transcript made again: a line goes back only where these words still
+    /// stand. Absent in files written before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard: Option<String>,
+}
+
+impl Kept {
+    /// Whether the line has a correction or a speaker, not only a shape.
+    fn is_work(&self) -> bool {
+        self.text.is_some() || self.speaker.is_some()
+    }
 }
 
 /// The contents of `transcripts/reviewed/<source id>.json`.
@@ -86,11 +99,16 @@ impl Reviewed {
         if !is_valid_id(source_id) {
             return Err(Error::BadCase(format!("invalid source id {source_id:?}")));
         }
-        let path = Self::path(dir, source_id);
-        let bytes = match fs::read(&path) {
+        Self::read(&Self::path(dir, source_id), source_id)
+    }
+
+    /// The reviewer's work on `source_id` in the file at `path`, if there is
+    /// such a file.
+    fn read(path: &Path, source_id: &str) -> Result<Option<Reviewed>> {
+        let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(io_error(&path, e)),
+            Err(e) => return Err(io_error(path, e)),
         };
         let bad = |detail: String| Error::BadCase(format!("{}: {detail}", path.display()));
         let json: serde_json::Value =
@@ -156,13 +174,267 @@ pub fn set_aside(dir: &Path, source_id: &str) -> Result<()> {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .collect();
-    let mut to = folder(dir).join(format!("{source_id}.{stamp}.set-aside.json"));
+    let mut to = folder(dir).join(format!("{source_id}.{stamp}{ASIDE}"));
     let mut n = 2;
     while to.exists() {
-        to = folder(dir).join(format!("{source_id}.{stamp}-{n}.set-aside.json"));
+        to = folder(dir).join(format!("{source_id}.{stamp}-{n}{ASIDE}"));
         n += 1;
     }
     fs::rename(&path, &to).map_err(|e| io_error(&path, e))
+}
+
+const ASIDE: &str = ".set-aside.json";
+const PUT_BACK: &str = ".put-back.json";
+
+/// Reviewer's work that was set aside, as a list of it shows.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Aside {
+    /// The file's name, which is what names it to [`weigh`] and [`put_back`].
+    pub name: String,
+    /// When it was set aside, such as `2026-01-02T03:04:05Z`.
+    pub when: String,
+    /// How many of its lines have a correction or a speaker.
+    pub lines: usize,
+}
+
+/// A line of set-aside work that cannot be put back, for the reviewer to do
+/// again by hand.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Left {
+    /// The reviewer's text, if the line had any.
+    pub text: Option<String>,
+    /// A speaker's id, if the line had one.
+    pub speaker: Option<String>,
+    /// What the machine had heard there, where the file says.
+    pub heard: Option<String>,
+}
+
+/// What putting a file of set-aside work back would do.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Weighed {
+    /// How many corrected or labelled lines go back.
+    pub fits: usize,
+    /// How many of those are put back by their place alone, because the file
+    /// was written before the machine's words were kept with each line.
+    pub unchecked: usize,
+    /// The corrected or labelled lines that do not go back.
+    pub left: Vec<Left>,
+    /// Whether there is work on the transcript now, which would be set aside
+    /// in its turn.
+    pub replaces: bool,
+}
+
+/// The stamp in the name of a file of set-aside work on `source_id`.
+fn stamp_of<'a>(source_id: &str, name: &'a str) -> Option<&'a str> {
+    let stamp = name
+        .strip_prefix(source_id)?
+        .strip_prefix('.')?
+        .strip_suffix(ASIDE)?;
+    let plain = !stamp.is_empty() && stamp.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    plain.then_some(stamp)
+}
+
+/// `20260102T030405Z`, as [`set_aside`] writes the time, as a time again.
+fn when(stamp: &str) -> String {
+    let b = stamp.as_bytes();
+    let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+    if b.len() >= 16 && digits(0..8) && b[8] == b'T' && digits(9..15) && b[15] == b'Z' {
+        format!(
+            "{}-{}-{}T{}:{}:{}Z",
+            &stamp[0..4],
+            &stamp[4..6],
+            &stamp[6..8],
+            &stamp[9..11],
+            &stamp[11..13],
+            &stamp[13..15]
+        )
+    } else {
+        stamp.to_string()
+    }
+}
+
+/// The set-aside work on a source in the case in `dir`, newest first. A file
+/// that cannot be read, or holds no correction or speaker, is left out.
+pub fn asides(dir: &Path, source_id: &str) -> Result<Vec<Aside>> {
+    if !is_valid_id(source_id) {
+        return Err(Error::BadCase(format!("invalid source id {source_id:?}")));
+    }
+    let folder = folder(dir);
+    let entries = match fs::read_dir(&folder) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io_error(&folder, e)),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| io_error(&folder, e))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(stamp) = stamp_of(source_id, &name) else {
+            continue;
+        };
+        if let Ok(Some(reviewed)) = Reviewed::read(&entry.path(), source_id) {
+            let lines = reviewed.lines.iter().filter(|l| l.is_work()).count();
+            // Lines that were only split or joined are not worth offering.
+            if lines > 0 {
+                out.push(Aside {
+                    when: when(stamp),
+                    lines,
+                    name,
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| b.name.cmp(&a.name));
+    Ok(out)
+}
+
+/// The file of set-aside work on a source that is called `name`.
+fn aside(dir: &Path, source_id: &str, name: &str) -> Result<(PathBuf, Reviewed)> {
+    let missing = || Error::BadCase(format!("no set-aside work called {name:?}"));
+    if !is_valid_id(source_id) || stamp_of(source_id, name).is_none() {
+        return Err(missing());
+    }
+    let path = folder(dir).join(name);
+    let reviewed = Reviewed::read(&path, source_id)?.ok_or_else(missing)?;
+    Ok((path, reviewed))
+}
+
+/// Where the lines of `aside` go on the transcript `words` is of: the lines
+/// to store, and what that amounts to.
+fn placed(words: &Words, aside: &Reviewed) -> (Vec<Kept>, Weighed) {
+    let same = aside.is_on(words.machine);
+    let mut found: Vec<(Kept, &Kept)> = Vec::new();
+    let mut weighed = Weighed {
+        fits: 0,
+        unchecked: 0,
+        left: Vec::new(),
+        replaces: false,
+    };
+    let leave = |left: &mut Vec<Left>, line: &Kept| {
+        if line.is_work() {
+            left.push(Left {
+                text: line.text.clone(),
+                speaker: line.speaker.clone(),
+                heard: line.heard.clone(),
+            });
+        }
+    };
+    for line in &aside.lines {
+        let n = line.end.saturating_sub(line.first);
+        let at = match &line.heard {
+            _ if n == 0 => None,
+            Some(heard) => words.find(heard, n, line.first),
+            // Nothing to check it by: it goes back only where it was, and
+            // only on a transcript of the same sound by the same model.
+            None => (same && line.end <= words.all.len()).then_some(line.first),
+        };
+        match at {
+            Some(first) => found.push((
+                Kept {
+                    first,
+                    end: first + n,
+                    text: line
+                        .text
+                        .as_ref()
+                        .and_then(|t| words.corrected(first, first + n, t)),
+                    speaker: line.speaker.clone(),
+                    heard: None,
+                },
+                line,
+            )),
+            None => leave(&mut weighed.left, line),
+        }
+    }
+    found.sort_by_key(|(kept, _)| kept.first);
+
+    // Between the lines that go back, the machine's segments stand; a part
+    // of a segment that a line has cut into becomes a line of its own.
+    let mut all = Vec::new();
+    let mut at = 0;
+    let fill = |all: &mut Vec<Kept>, from: usize, to: usize| {
+        if from >= to {
+            return;
+        }
+        for (_, a, b) in words.drawn_from(from, to) {
+            all.push(Kept {
+                first: (*a).max(from),
+                end: (*b).min(to),
+                text: None,
+                speaker: None,
+                heard: None,
+            });
+        }
+    };
+    for (kept, line) in found {
+        // Two lines found on the same words: the first stands.
+        if kept.first < at {
+            leave(&mut weighed.left, line);
+            continue;
+        }
+        fill(&mut all, at, kept.first);
+        at = kept.end;
+        if line.is_work() {
+            weighed.fits += 1;
+            weighed.unchecked += usize::from(line.heard.is_none());
+        }
+        all.push(kept);
+    }
+    fill(&mut all, at, words.all.len());
+    (words.to_keep(all), weighed)
+}
+
+/// What [`put_back`] would do with the set-aside work called `name`. Nothing
+/// is written.
+pub fn weigh(dir: &Path, source_id: &str, name: &str) -> Result<Weighed> {
+    let (_, aside) = aside(dir, source_id, name)?;
+    let machine = Transcript::open(dir, source_id)?
+        .ok_or_else(|| Error::BadCase(format!("{source_id} has no transcript")))?;
+    let (_, mut weighed) = placed(&Words::of(&machine), &aside);
+    weighed.replaces = has_work(dir, source_id);
+    Ok(weighed)
+}
+
+/// Puts the set-aside work called `name` back on a source's transcript as
+/// it now is. A line goes back only where the machine's words it was made
+/// of still stand, wherever they now are; the rest is answered in
+/// [`Weighed::left`], and the file stays for it. Work on the transcript now
+/// is set aside in its turn, so this can be undone the same way.
+pub fn put_back(dir: &Path, source_id: &str, name: &str) -> Result<(Weighed, Vec<Line>)> {
+    let case = Case::open(dir)?;
+    let (path, aside) = aside(dir, source_id, name)?;
+    let machine = Transcript::open(dir, source_id)?
+        .ok_or_else(|| Error::BadCase(format!("{source_id} has no transcript")))?;
+    let words = Words::of(&machine);
+    let (kept, mut weighed) = placed(&words, &aside);
+    if weighed.fits == 0 {
+        return Err(Error::BadCase(
+            "none of that work fits the transcript as it now is".to_string(),
+        ));
+    }
+    // Checked before it is written, as a file that came from disk is.
+    let shown = words
+        .whole(&kept)?
+        .iter()
+        .map(|line| words.line(line, &case.speakers))
+        .collect();
+    weighed.replaces = has_work(dir, source_id);
+    set_aside(dir, source_id)?;
+    Reviewed {
+        schema_version: SCHEMA_VERSION,
+        source_id: source_id.to_string(),
+        sha256: machine.sha256.clone(),
+        model: machine.model.clone(),
+        language: machine.language.clone(),
+        lines: kept,
+    }
+    .save(dir)?;
+    if weighed.left.is_empty() {
+        // All of it is in use again, so it is no longer offered; the file
+        // itself is kept.
+        let done = path.with_file_name(name.replace(ASIDE, PUT_BACK));
+        fs::rename(&path, &done).map_err(|e| io_error(&path, e))?;
+    }
+    Ok((weighed, shown))
 }
 
 /// Deletes a source's machine transcript in `dir` and sets the reviewer's
@@ -276,6 +548,7 @@ impl<'a> Words<'a> {
                         end: *b,
                         text: None,
                         speaker: None,
+                        heard: None,
                     });
                     at = *b;
                 }
@@ -288,6 +561,41 @@ impl<'a> Words<'a> {
             )));
         }
         Ok(out)
+    }
+
+    /// What the machine heard in words `first..end`, as a kept line records
+    /// it.
+    fn heard(&self, first: usize, end: usize) -> String {
+        self.said(first, end).join(self.joiner())
+    }
+
+    /// Where the `n` words that read `heard` stand: at word `near` if they
+    /// are still there, and otherwise in the one place they are found.
+    fn find(&self, heard: &str, n: usize, near: usize) -> Option<usize> {
+        let len = self.all.len();
+        if n == 0 || n > len {
+            return None;
+        }
+        let here = |at: usize| at + n <= len && self.heard(at, at + n) == heard;
+        if here(near) {
+            return Some(near);
+        }
+        let mut places =
+            (0..=len - n).filter(|&at| heard.starts_with(&self.all[at].text) && here(at));
+        let first = places.next()?;
+        places.next().is_none().then_some(first)
+    }
+
+    /// The lines of `all` that are to be stored, each with the machine's
+    /// words it is made of as they now read.
+    fn to_keep(&self, all: Vec<Kept>) -> Vec<Kept> {
+        all.into_iter()
+            .filter(|l| !self.untouched(l))
+            .map(|mut l| {
+                l.heard = Some(self.heard(l.first, l.end));
+                l
+            })
+            .collect()
     }
 
     /// Whether `line` says nothing the machine's transcript does not.
@@ -391,7 +699,7 @@ pub fn quote_of(dir: &Path, source_id: &str, first: usize) -> Result<Quote> {
         source_id: source_id.to_string(),
         first: line.first,
         end: line.end,
-        heard: words.said(line.first, line.end).join(words.joiner()),
+        heard: words.heard(line.first, line.end),
         text: line.text,
     })
 }
@@ -411,7 +719,7 @@ pub fn quoted(dir: &Path, quote: &Quote) -> Result<(String, bool)> {
     let words = Words::of(&machine);
     let same = quote.first < quote.end
         && quote.end <= words.all.len()
-        && words.said(quote.first, quote.end).join(words.joiner()) == quote.heard;
+        && words.heard(quote.first, quote.end) == quote.heard;
     if !same {
         return kept();
     }
@@ -446,7 +754,7 @@ fn change(
     let mut all = words.whole(&before)?;
     f(&words, &mut all, &case)?;
 
-    let kept: Vec<Kept> = all.into_iter().filter(|l| !words.untouched(l)).collect();
+    let kept = words.to_keep(all);
     // Checked before it is written, as a file that came from disk is.
     let shown = words
         .whole(&kept)?
@@ -556,12 +864,14 @@ pub fn split(dir: &Path, source_id: &str, first: usize, before: usize) -> Result
                 end: cut,
                 text: text_of(line.first, cut, texts.as_ref().map(|t| &t.0)),
                 speaker: line.speaker.clone(),
+                heard: None,
             },
             Kept {
                 first: cut,
                 end: line.end,
                 text: text_of(cut, line.end, texts.as_ref().map(|t| &t.1)),
                 speaker: line.speaker,
+                heard: None,
             },
         ];
         all.splice(at..=at, halves);
@@ -590,6 +900,7 @@ pub fn merge(dir: &Path, source_id: &str, first: usize) -> Result<Vec<Line>> {
             end: b.end,
             text: text.and_then(|t| words.corrected(a.first, b.end, &t)),
             speaker: a.speaker.or(b.speaker),
+            heard: None,
         };
         all.splice(at..=at + 1, [joined]);
         Ok(())

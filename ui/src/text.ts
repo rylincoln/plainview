@@ -133,7 +133,7 @@ export const text = {
     redoHint: "Throw away this video's transcript and make it again",
     redoConfirm: "Throw away this video's transcript and make it again?",
     redoConfirmWork:
-      "This transcript has corrections or speaker labels. Making it again sets them aside, and the app cannot bring them back. Make it again?",
+      "This transcript has corrections or speaker labels. Making it again sets them aside. Afterwards you can put back the ones whose words the model hears the same way again. Make it again?",
     machine: "Made by a speech model, so it can be wrong. Lines marked “corrected” were changed by a person.",
     corrected: "corrected",
     heard: (words: string) => `The model heard: ${words}`,
@@ -178,6 +178,26 @@ export const text = {
     saved: (path: string) => `Saved to ${path}`,
     pdfHint:
       "A PDF made here can only show the letters of Western European languages. For any other writing, save a text file.",
+    close: "Close",
+  },
+  setAside: {
+    offer: "Earlier corrections to this transcript were set aside when it was made again.",
+    open: "Put back…",
+    title: "Corrections that were set aside",
+    intro:
+      "When a transcript is made again, the corrections and speaker labels on the old one are set aside, not deleted. A line can go back wherever the model has heard the same words again.",
+    entry: (when: string, lines: number) =>
+      `Set aside ${when}: ${lines} corrected or labelled ${lines === 1 ? "line" : "lines"}`,
+    fits: (fits: number, of: number) =>
+      fits === 0 ? "None of these lines can go back." : `${fits} of ${of} ${of === 1 ? "line" : "lines"} can go back.`,
+    done: (fits: number) => `Put back ${fits} ${fits === 1 ? "line" : "lines"}.`,
+    unchecked: (count: number) =>
+      `${count} of them ${count === 1 ? "was" : "were"} saved by an older version of the app, which did not keep the model's words with each line. ${count === 1 ? "It goes" : "They go"} back by position alone, so read ${count === 1 ? "it" : "them"} over afterwards.`,
+    replaces: "The corrections on this transcript now will be set aside in their turn, and can be put back the same way.",
+    replaced: "The corrections that were on this transcript have been set aside in their turn.",
+    left: "These cannot go back, because the model now hears those words differently, or hears them in more than one place. To keep them, make the corrections again by hand:",
+    labelOnly: "(speaker label only)",
+    putBack: "Put back",
     close: "Close",
   },
   speakers: {
@@ -239,10 +259,13 @@ export const text = {
   updates: {
     question: "May this app check for new versions?",
     detail:
-      "If you say yes, each time it starts it asks github.com for the number of the latest version, and tells you when there is a newer one. Nothing about you, your cases or your videos is sent, though GitHub sees this computer's internet address, as any website you visit does. Nothing is downloaded or installed. You can change this in Settings.",
+      "If you say yes, each time it starts it asks github.com for the numbers of the newest versions, test versions included, and tells you when there is a newer one. Nothing about you, your cases or your videos is sent, though GitHub sees this computer's internet address, as any website you visit does. Nothing is downloaded or installed. You can change this in Settings.",
     yes: "Yes, check",
     no: "No",
-    available: (version: string) => `Version ${version} is out. You can get it here:`,
+    available: (version: string, test: boolean) =>
+      test
+        ? `Version ${version} is out as a test version. You can get it here:`
+        : `Version ${version} is out. You can get it here:`,
     dismiss: "Not now",
   },
   selfTest: {

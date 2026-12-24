@@ -77,8 +77,8 @@ Twice, and only when you have said it may:
 
 - to download a speech model, when you ask for one (see below);
 - to ask GitHub whether a newer version is out, each time it starts, if you
-  answered yes when it asked. It tells you when there is one and installs
-  nothing. The request carries the app's name and version and nothing about
+  answered yes when it asked. It tells you when there is one, test versions
+  included, and installs nothing. The request carries the app's name and version and nothing about
   you or your cases; GitHub sees your internet address, as any website does.
   You can turn it off under Settings.
 
@@ -99,6 +99,13 @@ split a line where a second person starts talking, and join a line to the
 next. Pick a line in the transcript to see these. What the model heard is
 kept underneath: a corrected line is marked as corrected, shows the model's
 words when picked, and can be put back.
+
+Making a transcript again sets your corrections and labels on the old one
+aside; they are not deleted. The transcript panel then offers to put them
+back. A line goes back only where the model has heard the same words again,
+and the app shows you which lines will go back and which will not before it
+changes anything. The ones that cannot go back are listed so you can make
+them again by hand.
 
 ### Flags and exports
 

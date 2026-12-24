@@ -12,16 +12,21 @@ use ureq::Agent;
 /// How long to wait for an answer before giving up.
 const PATIENCE: Duration = Duration::from_secs(10);
 
+/// How many of the newest releases are asked about.
+const LOOKED_AT: usize = 30;
+
 /// A released version newer than the one running.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Update {
     pub version: String,
     /// The page to get it from.
     pub url: String,
+    /// Whether it was published as a test version (a "pre-release").
+    pub test: bool,
 }
 
 /// The three numbers of a version such as `1.2.3` or `v1.2.3`. One with
-/// anything after them, such as `1.2.3-rc1`, is not a release to offer.
+/// anything after them, such as `1.2.3-rc1`, is not a version to offer.
 fn numbers(version: &str) -> Option<[u64; 3]> {
     let mut parts = version.strip_prefix('v').unwrap_or(version).split('.');
     let mut out = [0; 3];
@@ -42,8 +47,9 @@ pub fn newer(current: &str, tag: &str) -> Option<String> {
     (released > running).then(|| released.map(|n| n.to_string()).join("."))
 }
 
-/// Where GitHub tells of the latest release of the repository at
-/// `repository`, an address such as `https://github.com/owner/name`.
+/// Where GitHub lists the newest releases of the repository at `repository`,
+/// an address such as `https://github.com/owner/name`. Test versions are in
+/// that list; its "latest release" leaves them out.
 pub fn api_url(repository: &str) -> Option<String> {
     let path = repository
         .trim_end_matches('/')
@@ -55,13 +61,16 @@ pub fn api_url(repository: &str) -> Option<String> {
             && s.chars()
                 .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
     };
-    (parts.next().is_none() && plain(owner) && plain(name))
-        .then(|| format!("https://api.github.com/repos/{owner}/{name}/releases/latest"))
+    (parts.next().is_none() && plain(owner) && plain(name)).then(|| {
+        format!("https://api.github.com/repos/{owner}/{name}/releases?per_page={LOOKED_AT}")
+    })
 }
 
-/// Asks `api` for the latest release and answers it if it is newer than
-/// `current`. `agent` names this program to the server and `releases` is the
-/// page a person is sent to. No release at all is not an error.
+/// Asks `api` for the newest releases and answers the highest version among
+/// them if it is newer than `current`, whether it was published as a full
+/// release or as a test version; drafts do not count. `agent` names this
+/// program to the server and `releases` is the page a person is sent to. No
+/// release at all is not an error.
 pub fn check_at(
     api: &str,
     current: &str,
@@ -100,11 +109,27 @@ pub fn check_at(
         .map_err(|e| format!("The answer about new versions broke off: {e}"))?;
     let json: serde_json::Value = serde_json::from_str(&body)
         .map_err(|_| "The answer about new versions could not be understood.".to_string())?;
-    let tag = json.get("tag_name").and_then(|t| t.as_str()).unwrap_or("");
-    Ok(newer(current, tag).map(|version| Update {
-        version,
-        // Never an address taken from the answer.
-        url: releases.to_string(),
+    let list = json
+        .as_array()
+        .ok_or("The answer about new versions could not be understood.")?;
+    let flag = |release: &serde_json::Value, name: &str| {
+        release.get(name).and_then(|v| v.as_bool()).unwrap_or(false)
+    };
+    let newest = list
+        .iter()
+        .filter(|release| !flag(release, "draft"))
+        .filter_map(|release| {
+            let tag = release.get("tag_name")?.as_str()?;
+            Some((numbers(tag)?, tag, flag(release, "prerelease")))
+        })
+        .max_by_key(|(numbers, _, _)| *numbers);
+    Ok(newest.and_then(|(_, tag, test)| {
+        newer(current, tag).map(|version| Update {
+            version,
+            // Never an address taken from the answer.
+            url: releases.to_string(),
+            test,
+        })
     }))
 }
 
@@ -112,6 +137,6 @@ pub fn check_at(
 /// newer than `current`.
 pub fn check(repository: &str, current: &str, agent: &str) -> Result<Option<Update>, String> {
     let api = api_url(repository).ok_or("This build does not know where its releases are.")?;
-    let releases = format!("{}/releases/latest", repository.trim_end_matches('/'));
+    let releases = format!("{}/releases", repository.trim_end_matches('/'));
     check_at(&api, current, agent, &releases)
 }

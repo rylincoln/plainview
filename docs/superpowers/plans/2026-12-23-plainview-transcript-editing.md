@@ -126,7 +126,7 @@ Each has a test in the task named.
 ## Known limits, by decision
 
 - Labels are per track; the same speech on another track is labelled separately (spec).
-- A set-aside file is kept but the app offers no way to bring it back.
+- A set-aside file is kept but the app offers no way to bring it back. (Since changed: the transcript panel offers to put set-aside work back, line by line where the machine's words still stand; see `review::put_back`.)
 - No undo beyond Put back, and split and join being each other's reverse.
 
 ## Amendments made during execution

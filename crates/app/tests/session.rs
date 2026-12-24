@@ -546,6 +546,20 @@ fn a_transcript_is_corrected_and_labelled_while_more_of_it_is_made() {
     // The earlier work was set aside with the transcript it was made on.
     assert!(!session.lines(&id).unwrap()[0].edited);
 
+    // It is offered again, and goes back where its words still stand.
+    let aside = session.set_aside(&id).unwrap();
+    assert_eq!((aside.len(), aside[0].lines), (1, 1));
+    let weighed = session.weigh_set_aside(&id, &aside[0].name).unwrap();
+    assert_eq!((weighed.fits, weighed.left.len()), (1, 0));
+    assert!(!session.lines(&id).unwrap()[0].edited);
+    let back = session.put_back(&id, &aside[0].name).unwrap();
+    assert_eq!(back.done, weighed);
+    assert_eq!(back.lines[0].text, "Word, he said.");
+    assert_eq!(back.lines[0].speaker.as_deref(), Some("s1"));
+    assert_eq!(session.lines(&id).unwrap(), back.lines);
+    assert!(session.set_aside(&id).unwrap().is_empty());
+    assert!(session.put_back(&id, &aside[0].name).is_err());
+
     session.remove_speaker("s1").unwrap();
     assert!(session.remove_speaker("s1").is_err());
     assert!(session

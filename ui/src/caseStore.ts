@@ -4,6 +4,7 @@
 // again, check new videos for a picture) are kept in one place.
 
 import type {
+  Aside,
   CaseView,
   ImportEvent,
   Line,
@@ -14,6 +15,7 @@ import type {
   SpeechView,
   TrackProgress,
   WallClock,
+  Weighed,
 } from "./api";
 import { isVideoName } from "./cameras";
 import { errorText, text } from "./text";
@@ -48,6 +50,9 @@ export interface Backend {
   labelLines(id: string, firsts: number[], speaker: string | null): Promise<Line[]>;
   splitLine(id: string, first: number, before: number): Promise<Line[]>;
   mergeLine(id: string, first: number): Promise<Line[]>;
+  setAside(id: string): Promise<Aside[]>;
+  weighSetAside(id: string, name: string): Promise<Weighed>;
+  putBack(id: string, name: string): Promise<{ done: Weighed; lines: Line[] }>;
   addSpeaker(name: string): Promise<CaseView>;
   renameSpeaker(id: string, name: string): Promise<CaseView>;
   removeSpeaker(id: string): Promise<CaseView>;
@@ -299,6 +304,39 @@ export class CaseStore {
   /** Joins a line to the one after it. */
   mergeLine(id: string, first: number): Promise<boolean> {
     return this.review(id, () => this.backend.mergeLine(id, first));
+  }
+
+  /**
+   * The work on the transcript of the video `id` that was set aside when the
+   * transcript was made again, newest first. None if it cannot be read.
+   */
+  setAside(id: string): Promise<Aside[]> {
+    return this.backend.setAside(id).catch(() => []);
+  }
+
+  /** What putting the set-aside work called `name` back would do; null if that cannot be told. */
+  async weighSetAside(id: string, name: string): Promise<Weighed | null> {
+    const current = this.sameCase();
+    try {
+      return await this.backend.weighSetAside(id, name);
+    } catch (e) {
+      if (current()) this.fail(e);
+      return null;
+    }
+  }
+
+  /**
+   * Puts the set-aside work called `name` back on the transcript of the video
+   * `id`, and answers what went back; null if nothing was done.
+   */
+  async putBack(id: string, name: string): Promise<Weighed | null> {
+    let done: Weighed | null = null;
+    const made = await this.review(id, async () => {
+      const back = await this.backend.putBack(id, name);
+      done = back.done;
+      return back.lines;
+    });
+    return made ? done : null;
   }
 
   addSpeaker(name: string): Promise<boolean> {

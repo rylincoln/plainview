@@ -96,6 +96,8 @@ export interface Update {
   version: string;
   /** The page to get it from. */
   url: string;
+  /** Whether it was published as a test version. */
+  test: boolean;
 }
 
 /** Someone heard in the recordings, as the reviewer names them. */
@@ -151,6 +153,36 @@ export interface Line {
   speaker: string | null;
   /** Whether the model was unsure of it and nobody has corrected it. */
   low: boolean;
+}
+
+/** Reviewer's work on a transcript that was set aside when it was made again. */
+export interface Aside {
+  /** Names it when it is weighed or put back. */
+  name: string;
+  /** When it was set aside. */
+  when: string;
+  /** How many of its lines have a correction or a speaker. */
+  lines: number;
+}
+
+/** A line of set-aside work that cannot be put back. */
+export interface LeftLine {
+  text: string | null;
+  /** A speaker's id. */
+  speaker: string | null;
+  /** What the machine had heard there, where that was kept. */
+  heard: string | null;
+}
+
+/** What putting set-aside work back would do, or did. */
+export interface Weighed {
+  /** How many corrected or labelled lines go back. */
+  fits: number;
+  /** How many of those go back by their place alone, unchecked. */
+  unchecked: number;
+  left: LeftLine[];
+  /** Whether work on the transcript now is set aside in its turn. */
+  replaces: boolean;
 }
 
 /** How far one audio track's transcript has come. */
@@ -217,6 +249,9 @@ export const api = {
     invoke<Line[]>("label_lines", { id, firsts, speaker }),
   splitLine: (id: string, first: number, before: number) => invoke<Line[]>("split_line", { id, first, before }),
   mergeLine: (id: string, first: number) => invoke<Line[]>("merge_line", { id, first }),
+  setAside: (id: string) => invoke<Aside[]>("set_aside", { id }),
+  weighSetAside: (id: string, name: string) => invoke<Weighed>("weigh_set_aside", { id, name }),
+  putBack: (id: string, name: string) => invoke<{ done: Weighed; lines: Line[] }>("put_back", { id, name }),
   addSpeaker: (name: string) => invoke<CaseView>("add_speaker", { name }),
   renameSpeaker: (id: string, name: string) => invoke<CaseView>("rename_speaker", { id, name }),
   removeSpeaker: (id: string) => invoke<CaseView>("remove_speaker", { id }),

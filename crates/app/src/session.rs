@@ -16,7 +16,7 @@ use plainview_core::pipeline::{
     Progress, Stage,
 };
 use plainview_core::playback::{make_test_clip, pick_encoder, TestClip};
-use plainview_core::review::{self, forget as forget_transcript, Line};
+use plainview_core::review::{self, forget as forget_transcript, Aside, Line, Weighed};
 use plainview_core::transcript::{hear, keep, next_job, progress_of, TrackProgress, Transcriber};
 use plainview_core::Error;
 use serde::{Deserialize, Serialize};
@@ -68,6 +68,15 @@ pub struct ClockReading {
     pub source_id: String,
     pub local_s: f64,
     pub at: String,
+}
+
+/// What came of putting set-aside work back on a transcript.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PutBack {
+    /// What went back and what did not.
+    pub done: Weighed,
+    /// The transcript's lines as they now are.
+    pub lines: Vec<Line>,
 }
 
 /// A flag's quote as it reads now.
@@ -515,6 +524,26 @@ impl Session {
     /// Joins a line to the one after it.
     pub fn merge_line(&self, id: &str, first: usize) -> Res<Vec<Line>> {
         self.review(|dir| review::merge(dir, id, first))
+    }
+
+    /// The work on a video's transcript that was set aside when the
+    /// transcript was made again, newest first.
+    pub fn set_aside(&self, id: &str) -> Res<Vec<Aside>> {
+        let dir = self.state().open.clone().ok_or("No case is open.")?;
+        review::asides(&dir, id).map_err(message)
+    }
+
+    /// What putting the set-aside work called `name` back would do.
+    pub fn weigh_set_aside(&self, id: &str, name: &str) -> Res<Weighed> {
+        let dir = self.state().open.clone().ok_or("No case is open.")?;
+        review::weigh(&dir, id, name).map_err(message)
+    }
+
+    /// Puts the set-aside work called `name` back where its words still
+    /// stand. Work on the transcript now is set aside in its turn.
+    pub fn put_back(&self, id: &str, name: &str) -> Res<PutBack> {
+        self.review(|dir| review::put_back(dir, id, name))
+            .map(|(done, lines)| PutBack { done, lines })
     }
 
     pub fn add_speaker(&self, name: &str) -> Res<CaseView> {

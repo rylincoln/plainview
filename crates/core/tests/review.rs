@@ -3,7 +3,8 @@ use std::path::Path;
 
 use plainview_core::case::Case;
 use plainview_core::review::{
-    forget, lines_of, merge, quote_of, quoted, set_speaker, set_text, split, Kept, Line, Reviewed,
+    asides, forget, lines_of, merge, put_back, quote_of, quoted, set_speaker, set_text, split,
+    weigh, Kept, Left, Line, Reviewed,
 };
 use plainview_core::transcript::{Segment, Transcript, Word};
 use plainview_core::Error;
@@ -125,7 +126,8 @@ fn a_correction_is_kept_apart_and_can_be_put_back() {
             first: 3,
             end: 5,
             text: Some("What is this for?".to_string()),
-            speaker: None
+            speaker: None,
+            heard: Some("what for?".to_string()),
         }]
     );
 
@@ -443,4 +445,200 @@ fn a_quote_keeps_its_own_words_when_the_transcript_is_made_again() {
     // No transcript at all.
     forget(dir.path(), "cam").unwrap();
     assert_eq!(quoted(dir.path(), &quote).unwrap().0, "What is this for?");
+}
+
+/// The id of the case's first speaker.
+fn officer(dir: &Path) -> String {
+    Case::open(dir).unwrap().speakers[0].id.clone()
+}
+
+#[test]
+fn set_aside_work_goes_back_on_a_transcript_made_again_the_same() {
+    let dir = case_with(&three_lines());
+    set_text(dir.path(), "cam", 3, Some("What is this for?")).unwrap();
+    set_speaker(dir.path(), "cam", &[0], Some(&officer(dir.path()))).unwrap();
+    split(dir.path(), "cam", 5, 2).unwrap();
+    let before = lines_of(dir.path(), "cam").unwrap();
+    assert!(asides(dir.path(), "cam").unwrap().is_empty());
+
+    forget(dir.path(), "cam").unwrap();
+    three_lines().save(dir.path()).unwrap();
+    assert_eq!(lines_of(dir.path(), "cam").unwrap().len(), 3);
+    let listed = asides(dir.path(), "cam").unwrap();
+    assert_eq!(listed.len(), 1);
+    // The split halves are shape only: two lines are work.
+    assert_eq!(listed[0].lines, 2);
+    assert_eq!(listed[0].when.len(), "2026-01-02T03:04:05Z".len());
+
+    let weighed = weigh(dir.path(), "cam", &listed[0].name).unwrap();
+    assert_eq!((weighed.fits, weighed.unchecked), (2, 0));
+    assert!(weighed.left.is_empty() && !weighed.replaces);
+    // Weighing writes nothing.
+    assert!(stored(dir.path()).is_none());
+
+    let (done, lines) = put_back(dir.path(), "cam", &listed[0].name).unwrap();
+    assert_eq!(done, weighed);
+    assert_eq!(lines, before);
+    assert_eq!(lines_of(dir.path(), "cam").unwrap(), before);
+    // All of it is back, so it is no longer offered, and the file is kept.
+    assert!(asides(dir.path(), "cam").unwrap().is_empty());
+    let kept = fs::read_dir(dir.path().join("transcripts").join("reviewed"))
+        .unwrap()
+        .filter(|e| {
+            let name = e.as_ref().unwrap().file_name();
+            name.to_string_lossy().ends_with(".put-back.json")
+        })
+        .count();
+    assert_eq!(kept, 1);
+}
+
+#[test]
+fn a_line_goes_back_only_where_its_words_still_stand() {
+    let dir = case_with(&three_lines());
+    let officer = officer(dir.path());
+    set_text(dir.path(), "cam", 0, Some("Stop the car!")).unwrap();
+    set_text(dir.path(), "cam", 3, Some("What is this for?")).unwrap();
+    set_speaker(dir.path(), "cam", &[5], Some(&officer)).unwrap();
+    forget(dir.path(), "cam").unwrap();
+
+    // Made again by another model: a word more at the start, the first line
+    // heard differently, and the last two lines run together.
+    let mut again = machine(vec![
+        segment(0, &["hey", "stopped", "a", "cart."], 0.9),
+        segment(
+            10,
+            &["what", "for?", "licence", "and", "papers", "please", "now."],
+            0.9,
+        ),
+    ]);
+    again.model = "other".to_string();
+    again.save(dir.path()).unwrap();
+
+    let name = asides(dir.path(), "cam").unwrap()[0].name.clone();
+    let (weighed, lines) = put_back(dir.path(), "cam", &name).unwrap();
+    assert_eq!((weighed.fits, weighed.unchecked), (2, 0));
+    assert_eq!(
+        weighed.left,
+        [Left {
+            text: Some("Stop the car!".to_string()),
+            speaker: None,
+            heard: Some("stop the car.".to_string()),
+        }]
+    );
+    assert_eq!(
+        texts(&lines),
+        [
+            "hey stopped a cart.",
+            "What is this for?",
+            "licence and papers please now."
+        ]
+    );
+    assert_eq!(
+        lines.iter().map(|l| (l.first, l.end)).collect::<Vec<_>>(),
+        [(0, 4), (4, 6), (6, 11)]
+    );
+    assert_eq!(lines[2].speaker.as_deref(), Some(officer.as_str()));
+    assert_eq!(lines_of(dir.path(), "cam").unwrap(), lines);
+    assert_eq!(stored(dir.path()).unwrap().model, "other");
+    // Something is left to do by hand, so the file is still offered.
+    assert_eq!(asides(dir.path(), "cam").unwrap()[0].name, name);
+}
+
+#[test]
+fn words_said_more_than_once_are_not_guessed_at() {
+    let said = |first: &str| {
+        machine(vec![
+            segment(0, &[first], 0.9),
+            segment(10, &["yes."], 0.9),
+            segment(20, &["no."], 0.9),
+            segment(30, &["yes."], 0.9),
+        ])
+    };
+    let dir = case_with(&said("well."));
+    set_text(dir.path(), "cam", 1, Some("Yes, sir.")).unwrap();
+    set_text(dir.path(), "cam", 2, Some("No!")).unwrap();
+    forget(dir.path(), "cam").unwrap();
+    let name = asides(dir.path(), "cam").unwrap()[0].name.clone();
+
+    // In the same place it is the same line, however often it is said.
+    said("so.").save(dir.path()).unwrap();
+    assert_eq!(weigh(dir.path(), "cam", &name).unwrap().fits, 2);
+
+    // Moved along by a word, "yes." could be either of two; "no." is found.
+    let mut moved = said("well.");
+    moved.segments.insert(0, segment(0, &["oh."], 0.9));
+    moved.save(dir.path()).unwrap();
+    let weighed = weigh(dir.path(), "cam", &name).unwrap();
+    assert_eq!(weighed.fits, 1);
+    assert_eq!(weighed.left[0].text.as_deref(), Some("Yes, sir."));
+}
+
+#[test]
+fn work_saved_without_its_words_goes_back_only_by_its_place_on_the_same_transcript() {
+    let dir = case_with(&three_lines());
+    set_text(dir.path(), "cam", 3, Some("What is this for?")).unwrap();
+    // As a file written before the machine's words were kept with a line.
+    let mut old = stored(dir.path()).unwrap();
+    old.lines[0].heard = None;
+    old.save(dir.path()).unwrap();
+    forget(dir.path(), "cam").unwrap();
+    let name = asides(dir.path(), "cam").unwrap()[0].name.clone();
+
+    three_lines().save(dir.path()).unwrap();
+    let weighed = weigh(dir.path(), "cam", &name).unwrap();
+    assert_eq!((weighed.fits, weighed.unchecked), (1, 1));
+
+    let mut other = three_lines();
+    other.model = "other".to_string();
+    other.save(dir.path()).unwrap();
+    let weighed = weigh(dir.path(), "cam", &name).unwrap();
+    assert_eq!((weighed.fits, weighed.left.len()), (0, 1));
+    bad(put_back(dir.path(), "cam", &name));
+    assert!(stored(dir.path()).is_none());
+}
+
+#[test]
+fn putting_work_back_sets_the_present_work_aside_in_its_turn() {
+    let dir = case_with(&three_lines());
+    set_text(dir.path(), "cam", 0, Some("First go.")).unwrap();
+    forget(dir.path(), "cam").unwrap();
+    three_lines().save(dir.path()).unwrap();
+    set_text(dir.path(), "cam", 0, Some("Second go.")).unwrap();
+
+    let first = asides(dir.path(), "cam").unwrap()[0].name.clone();
+    assert!(weigh(dir.path(), "cam", &first).unwrap().replaces);
+    let (_, lines) = put_back(dir.path(), "cam", &first).unwrap();
+    assert_eq!(texts(&lines)[0], "First go.");
+
+    // The second go is now the one offered, and goes back the same way.
+    let listed = asides(dir.path(), "cam").unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_ne!(listed[0].name, first);
+    let (_, lines) = put_back(dir.path(), "cam", &listed[0].name).unwrap();
+    assert_eq!(texts(&lines)[0], "Second go.");
+}
+
+#[test]
+fn only_a_sources_own_set_aside_files_can_be_named() {
+    let dir = case_with(&three_lines());
+    set_text(dir.path(), "cam", 0, Some("Stop!")).unwrap();
+    forget(dir.path(), "cam").unwrap();
+    three_lines().save(dir.path()).unwrap();
+    let name = asides(dir.path(), "cam").unwrap()[0].name.clone();
+
+    for wrong in [
+        "cam.json",
+        "../reviewed/cam.json",
+        "cam.x/../y.set-aside.json",
+        "cam..set-aside.json",
+        "other.20260101T000000Z.set-aside.json",
+        "cam.20260101T000000Z.set-aside.json",
+    ] {
+        bad(weigh(dir.path(), "cam", wrong));
+        bad(put_back(dir.path(), "cam", wrong));
+    }
+    // Another source cannot take this one's file.
+    bad(weigh(dir.path(), "ca", &name));
+    assert!(asides(dir.path(), "other").unwrap().is_empty());
+    assert!(weigh(dir.path(), "cam", &name).is_ok());
 }
