@@ -1,10 +1,11 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { api, fileUrl, onCopyProgress, onImport, onSpeech } from "./api";
+import { api, fileUrl, onCopyProgress, onDownload, onImport, onSpeech } from "./api";
 import { videoExtensions } from "./cameras";
 import { CaseList } from "./CaseList";
 import { type Backend, CaseStore, isReady } from "./caseStore";
+import { ComputerStore } from "./computerStore";
 import { ImportScreen } from "./ImportScreen";
 import { knownPicture, rememberPicture, showsPicture } from "./picture";
 import { SelfTest } from "./SelfTest";
@@ -27,6 +28,9 @@ const backend: Backend = {
 };
 
 const store = new CaseStore(backend);
+const computer = new ComputerStore({ ...api, onDownload: (handler) => stopper(onDownload(handler)) }, (message) =>
+  store.report(message),
+);
 
 export function App() {
   const { view, progress, stopping, error, work, speech } = useSyncExternalStore(store.subscribe, () => store.state);
@@ -40,7 +44,8 @@ export function App() {
       (only) => only && setSelfTest("only"),
       (e) => store.report(errorText(e)),
     );
-    return store.start();
+    const stops = [store.start(), computer.start()];
+    return () => stops.forEach((stop) => stop());
   }, []);
 
   // A screen for adding videos is left once there is something to import.
@@ -108,11 +113,12 @@ export function App() {
         </div>
       )}
       {!view ? (
-        <CaseList onOpen={(v) => store.adopt(v)} onError={(m) => store.report(m)} onSelfTest={() => setSelfTest("on")} />
+        <CaseList computer={computer} onOpen={(v) => store.adopt(v)} onError={(m) => store.report(m)} onSelfTest={() => setSelfTest("on")} />
       ) : ready ? (
         <Viewer
           view={view}
           store={store}
+          computer={computer}
           speech={speech}
           onBack={() => store.close()}
           onAddVideos={() => setAdding(true)}

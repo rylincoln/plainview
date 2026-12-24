@@ -1,9 +1,11 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { useEffect, useState } from "react";
-import { api, type CaseView, errorText, type Recent, type Settings, type Update } from "./api";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { api, type CaseView, errorText, type Recent } from "./api";
+import { asksAboutUpdates, type ComputerStore } from "./computerStore";
 import { text } from "./text";
 
 interface Props {
+  computer: ComputerStore;
   onOpen: (view: CaseView) => void;
   onError: (message: string) => void;
   onSelfTest?: () => void;
@@ -14,44 +16,16 @@ const pickFolder = async () => {
   return typeof dir === "string" ? dir : null;
 };
 
-/** What asking about a new version answered: asked once each time the app
- * runs, not each time this list is shown. */
-let asked: Promise<Update | null> | null = null;
-
-export function CaseList({ onOpen, onError, onSelfTest }: Props) {
+export function CaseList({ computer, onOpen, onError, onSelfTest }: Props) {
   const [recent, setRecent] = useState<Recent[]>([]);
   const [creating, setCreating] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  /** Whether the question about checking for new versions is still open. */
-  const [asking, setAsking] = useState(false);
-  const [update, setUpdate] = useState<Update | null>(null);
+  const state = useSyncExternalStore(computer.subscribe, () => computer.state);
+  const update = state.update;
 
   useEffect(() => {
     api.recentCases().then(setRecent, (e) => onError(errorText(e)));
   }, [onError]);
-
-  // A check that fails says nothing: being offline is not worth a message.
-  const look = () => {
-    asked ??= api.checkUpdate().catch(() => null);
-    return asked.then(setUpdate);
-  };
-  useEffect(() => {
-    api.settings().then(
-      (settings) => {
-        setAsking(settings.check_updates === null);
-        if (settings.check_updates) void look();
-      },
-      () => {},
-    );
-  }, []);
-  const answer = (allowed: boolean) =>
-    api.setCheckUpdates(allowed).then(
-      () => {
-        setAsking(false);
-        if (allowed) void look();
-      },
-      (e) => onError(errorText(e)),
-    );
 
   const run = (work: () => Promise<void>) => work().catch((e) => onError(errorText(e)));
 
@@ -62,13 +36,13 @@ export function CaseList({ onOpen, onError, onSelfTest }: Props) {
         <button onClick={() => setSettingsOpen(true)}>{text.settings.title}</button>
       </div>
       <p className="muted">{text.cases.intro}</p>
-      {asking && (
+      {asksAboutUpdates(state) && (
         <div className="card">
           <strong>{text.updates.question}</strong>
           <div className="note">{text.updates.detail}</div>
           <div className="row">
-            <button onClick={() => void answer(true)}>{text.updates.yes}</button>
-            <button onClick={() => void answer(false)}>{text.updates.no}</button>
+            <button onClick={() => void computer.allowUpdateChecks(true)}>{text.updates.yes}</button>
+            <button onClick={() => void computer.allowUpdateChecks(false)}>{text.updates.no}</button>
           </div>
         </div>
       )}
@@ -76,14 +50,7 @@ export function CaseList({ onOpen, onError, onSelfTest }: Props) {
         <div className="card">
           <div className="row">
             <strong className="grow">{text.updates.available(update.version, update.test)}</strong>
-            <button
-              onClick={() => {
-                asked = Promise.resolve(null);
-                setUpdate(null);
-              }}
-            >
-              {text.updates.dismiss}
-            </button>
+            <button onClick={() => computer.dismissUpdate()}>{text.updates.dismiss}</button>
           </div>
           <div className="note path selectable">{update.url}</div>
         </div>
@@ -139,12 +106,12 @@ export function CaseList({ onOpen, onError, onSelfTest }: Props) {
           {text.selfTest.open}
         </button>
       </p>
-      {settingsOpen && <SettingsDialog onError={onError} onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && <SettingsDialog computer={computer} onError={onError} onClose={() => setSettingsOpen(false)} />}
     </div>
   );
 }
 
-function NewCase({ onOpen, onError, onClose }: Props & { onClose: () => void }) {
+function NewCase({ onOpen, onError, onClose }: Pick<Props, "onOpen" | "onError"> & { onClose: () => void }) {
   const [name, setName] = useState("");
   const [parent, setParent] = useState<string | null>(null);
   return (
@@ -183,14 +150,18 @@ function NewCase({ onOpen, onError, onClose }: Props & { onClose: () => void }) 
   );
 }
 
-function SettingsDialog({ onError, onClose }: { onError: (m: string) => void; onClose: () => void }) {
-  const [settings, setSettings] = useState<Settings | null>(null);
-  useEffect(() => {
-    api.settings().then(setSettings, (e) => onError(errorText(e)));
-  }, [onError]);
-  const set = (dir: string | null) => api.setFfmpegDir(dir).then(setSettings, (e) => onError(errorText(e)));
-  const allow = (allowed: boolean) =>
-    api.setCheckUpdates(allowed).then(setSettings, (e) => onError(errorText(e)));
+function SettingsDialog({
+  computer,
+  onError,
+  onClose,
+}: {
+  computer: ComputerStore;
+  onError: (m: string) => void;
+  onClose: () => void;
+}) {
+  const settings = useSyncExternalStore(computer.subscribe, () => computer.state.settings);
+  useEffect(() => void computer.readSettings(), [computer]);
+  const set = (dir: string | null) => void computer.setFfmpegDir(dir);
   return (
     <div className="overlay" onClick={onClose}>
       <div className="dialog" onClick={(e) => e.stopPropagation()}>
@@ -213,7 +184,7 @@ function SettingsDialog({ onError, onClose }: { onError: (m: string) => void; on
             type="checkbox"
             checked={settings?.check_updates === true}
             disabled={!settings}
-            onChange={(e) => void allow(e.currentTarget.checked)}
+            onChange={(e) => void computer.allowUpdateChecks(e.currentTarget.checked)}
           />
           {text.settings.updates}
         </label>

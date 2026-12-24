@@ -10,6 +10,7 @@ import type { CaseStore, Speech } from "./caseStore";
 import { ExportDialog } from "./ExportDialog";
 import { FlagsPanel } from "./FlagsPanel";
 import { anchorFor, type PlacedFlag, placedFlags } from "./flags";
+import type { ComputerStore } from "./computerStore";
 import { ModelsDialog } from "./ModelsDialog";
 import {
   type Camera,
@@ -29,6 +30,8 @@ interface Props {
   view: CaseView;
   /** The open case; every change to it is asked of this. */
   store: CaseStore;
+  /** This computer's settings and speech models. */
+  computer: ComputerStore;
   speech: Speech | null;
   onBack: () => void;
   onAddVideos: () => void;
@@ -38,7 +41,7 @@ interface Props {
 /** Lines of picture in a smaller playback copy. */
 const SMALL_HEIGHT = 360;
 
-export function Viewer({ view, store, speech, onBack, onAddVideos, onRemove }: Props) {
+export function Viewer({ view, store, computer, speech, onBack, onAddVideos, onRemove }: Props) {
   const cams = useMemo(() => camerasOf(view), [view]);
   const camsKey = JSON.stringify(cams);
   const lastT = useRef(0);
@@ -272,7 +275,7 @@ export function Viewer({ view, store, speech, onBack, onAddVideos, onRemove }: P
       </div>
       {exporting && <ExportDialog view={view} listenId={listenId} onClose={() => setExporting(false)} />}
       {choosingModel && (
-        <ModelsDialog store={store} language={view.case.language ?? null} onClose={() => setChoosingModel(false)} />
+        <ModelsDialog store={store} computer={computer} language={view.case.language ?? null} onClose={() => setChoosingModel(false)} />
       )}
     </>
   );

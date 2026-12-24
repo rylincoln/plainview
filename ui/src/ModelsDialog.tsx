@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
-import { api, type ModelView, onDownload } from "./api";
+import { useEffect, useSyncExternalStore } from "react";
 import type { CaseStore } from "./caseStore";
-import { errorText, text } from "./text";
+import type { ComputerStore } from "./computerStore";
+import { text } from "./text";
 
 /** Languages offered by name; the model knows many more and finds them itself. */
 const LANGUAGES: [string, string][] = [
@@ -25,41 +25,20 @@ const LANGUAGES: [string, string][] = [
 
 interface Props {
   store: CaseStore;
+  computer: ComputerStore;
   language: string | null;
   onClose: () => void;
 }
 
 /** Choosing a speech model, fetching it if need be, and starting the work. */
-export function ModelsDialog({ store, language, onClose }: Props) {
-  const [models, setModels] = useState<ModelView[]>([]);
-  const [fetching, setFetching] = useState<{ id: string; bytes: number } | null>(null);
-  const fail = (e: unknown) => store.report(errorText(e));
-
-  useEffect(() => {
-    api.models().then(setModels, fail);
-    const unlisten = onDownload((p) => setFetching((now) => (now && now.id === p.id ? p : now)));
-    return () => void unlisten.then((stop) => stop());
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const download = async (id: string) => {
-    setFetching({ id, bytes: 0 });
-    try {
-      setModels(await api.downloadModel(id));
-    } catch (e) {
-      fail(e);
-    }
-    setFetching(null);
-  };
+export function ModelsDialog({ store, computer, language, onClose }: Props) {
+  const { models, fetching } = useSyncExternalStore(computer.subscribe, () => computer.state);
+  useEffect(() => void computer.readModels(), [computer]);
 
   const use = async (id: string) => {
-    try {
-      await api.setModel(id);
-      await store.transcribe(id);
-      onClose();
-    } catch (e) {
-      fail(e);
-    }
+    if (!(await computer.chooseModel(id))) return;
+    await store.transcribe(id);
+    onClose();
   };
 
   return (
@@ -86,7 +65,7 @@ export function ModelsDialog({ store, language, onClose }: Props) {
                     <span className="note grow">
                       {text.models.downloading(Math.floor((mine.bytes / m.size_bytes) * 100))}
                     </span>
-                    <button onClick={() => api.cancelDownload().catch(fail)}>{text.models.cancel}</button>
+                    <button onClick={() => computer.cancelDownload()}>{text.models.cancel}</button>
                   </div>
                 </>
               ) : m.present ? (
@@ -101,7 +80,7 @@ export function ModelsDialog({ store, language, onClose }: Props) {
               ) : (
                 <div className="row">
                   <span className="grow" />
-                  <button disabled={!!fetching} onClick={() => void download(m.id)}>
+                  <button disabled={!!fetching} onClick={() => void computer.download(m.id)}>
                     {text.models.download(size)}
                   </button>
                 </div>
