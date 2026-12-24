@@ -132,7 +132,7 @@ class Fake implements Backend {
   splitLine = (id: string, first: number, before: number) => this.reviewed(`split ${id} ${first} ${before}`, id);
   mergeLine = (id: string, first: number) => this.reviewed(`merge ${id} ${first}`, id);
   aside: Promise<Aside[]> = Promise.resolve([]);
-  weighed: Weighed = { fits: 1, unchecked: 0, left: [], replaces: false };
+  weighed: Weighed = { fits: 1, shaped: 0, unchecked: 0, left: [], replaces: false };
   setAside = (_id: string) => this.aside;
   weighSetAside = async (id: string, name: string) => {
     this.calls.push(`weigh ${id} ${name}`);

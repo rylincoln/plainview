@@ -70,10 +70,10 @@ export function SetAsideDialog({ store, sourceId, aside, speakers, onClose }: Pr
             <strong>
               {done
                 ? text.setAside.done(weighed.fits)
-                : text.setAside.fits(weighed.fits, weighed.fits + weighed.left.length)}
+                : text.setAside.fits(weighed.fits, weighed.fits + weighed.left.length, weighed.shaped)}
             </strong>
             {weighed.unchecked > 0 && <div className="note">{text.setAside.unchecked(weighed.unchecked)}</div>}
-            {weighed.replaces && weighed.fits > 0 && (
+            {weighed.replaces && weighed.fits + weighed.shaped > 0 && (
               <div className="note">{done ? text.setAside.replaced : text.setAside.replaces}</div>
             )}
             {weighed.left.length > 0 && (
@@ -97,7 +97,7 @@ export function SetAsideDialog({ store, sourceId, aside, speakers, onClose }: Pr
         <div className="row">
           <span className="grow" />
           {!done && (
-            <button className="primary" disabled={busy || !weighed || weighed.fits === 0} onClick={() => void putBack()}>
+            <button className="primary" disabled={busy || !weighed || weighed.fits + weighed.shaped === 0} onClick={() => void putBack()}>
               {text.setAside.putBack}
             </button>
           )}

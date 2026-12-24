@@ -161,7 +161,7 @@ export interface Aside {
   name: string;
   /** When it was set aside. */
   when: string;
-  /** How many of its lines have a correction or a speaker. */
+  /** How many of its lines have a correction or a speaker; the others were only split or joined. */
   lines: number;
 }
 
@@ -178,6 +178,8 @@ export interface LeftLine {
 export interface Weighed {
   /** How many corrected or labelled lines go back. */
   fits: number;
+  /** How many lines that were only split or joined go back. */
+  shaped: number;
   /** How many of those go back by their place alone, unchecked. */
   unchecked: number;
   left: LeftLine[];

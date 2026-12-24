@@ -102,7 +102,8 @@ words when picked, and can be put back.
 
 Making a transcript again sets your corrections and labels on the old one
 aside; they are not deleted. The transcript panel then offers to put them
-back. A line goes back only where the model has heard the same words again,
+back. A line goes back only where the model has heard the same words at the same
+moment again,
 and the app shows you which lines will go back and which will not before it
 changes anything. The ones that cannot go back are listed so you can make
 them again by hand.

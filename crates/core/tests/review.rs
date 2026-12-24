@@ -128,6 +128,7 @@ fn a_correction_is_kept_apart_and_can_be_put_back() {
             text: Some("What is this for?".to_string()),
             speaker: None,
             heard: Some("what for?".to_string()),
+            heard_s: Some(10.0),
         }]
     );
 
@@ -503,13 +504,14 @@ fn a_line_goes_back_only_where_its_words_still_stand() {
 
     // Made again by another model: a word more at the start, the first line
     // heard differently, and the last two lines run together.
+    let mut run_together = segment(10, &["what", "for?"], 0.9);
+    let last = segment(20, &["licence", "and", "papers", "please", "now."], 0.9);
+    run_together.text = format!("{} {}", run_together.text, last.text);
+    run_together.end_s = last.end_s;
+    run_together.words.extend(last.words);
     let mut again = machine(vec![
         segment(0, &["hey", "stopped", "a", "cart."], 0.9),
-        segment(
-            10,
-            &["what", "for?", "licence", "and", "papers", "please", "now."],
-            0.9,
-        ),
+        run_together,
     ]);
     again.model = "other".to_string();
     again.save(dir.path()).unwrap();
@@ -545,32 +547,67 @@ fn a_line_goes_back_only_where_its_words_still_stand() {
 }
 
 #[test]
-fn words_said_more_than_once_are_not_guessed_at() {
-    let said = |first: &str| {
+fn the_same_words_said_at_another_time_are_another_line() {
+    let said = |first: &str, second: &str| {
         machine(vec![
             segment(0, &[first], 0.9),
-            segment(10, &["yes."], 0.9),
+            segment(10, &[second], 0.9),
             segment(20, &["no."], 0.9),
-            segment(30, &["yes."], 0.9),
+            segment(100, &["yes."], 0.9),
         ])
     };
-    let dir = case_with(&said("well."));
+    let dir = case_with(&said("well.", "yes."));
     set_text(dir.path(), "cam", 1, Some("Yes, sir.")).unwrap();
     set_text(dir.path(), "cam", 2, Some("No!")).unwrap();
     forget(dir.path(), "cam").unwrap();
     let name = asides(dir.path(), "cam").unwrap()[0].name.clone();
 
-    // In the same place it is the same line, however often it is said.
-    said("so.").save(dir.path()).unwrap();
-    assert_eq!(weigh(dir.path(), "cam", &name).unwrap().fits, 2);
-
-    // Moved along by a word, "yes." could be either of two; "no." is found.
-    let mut moved = said("well.");
+    // Heard again at the same moment, a word further along: both are found,
+    // and the "yes." said long afterwards is not mistaken for the first.
+    let mut moved = said("well.", "yes.");
     moved.segments.insert(0, segment(0, &["oh."], 0.9));
     moved.save(dir.path()).unwrap();
+    let (weighed, lines) = put_back(dir.path(), "cam", &name).unwrap();
+    assert_eq!((weighed.fits, weighed.left.len()), (2, 0));
+    assert_eq!(texts(&lines), ["oh.", "well.", "Yes, sir.", "No!", "yes."]);
+    forget(dir.path(), "cam").unwrap();
+    let name = asides(dir.path(), "cam").unwrap()[0].name.clone();
+
+    // The first "yes." is now heard as something else. The correction does
+    // not go to the other "yes.", though it is the only one left.
+    said("well.", "guess.").save(dir.path()).unwrap();
     let weighed = weigh(dir.path(), "cam", &name).unwrap();
     assert_eq!(weighed.fits, 1);
     assert_eq!(weighed.left[0].text.as_deref(), Some("Yes, sir."));
+
+    // Nor does a word in the same place in the list count, said at another
+    // time: here the word that was second is said a minute later.
+    let mut later = said("well.", "yes.");
+    later.segments[1] = segment(70, &["yes."], 0.9);
+    later.save(dir.path()).unwrap();
+    assert_eq!(weigh(dir.path(), "cam", &name).unwrap().fits, 1);
+}
+
+#[test]
+fn lines_only_split_or_joined_are_set_aside_and_offered_like_any_others() {
+    let dir = case_with(&three_lines());
+    set_text(dir.path(), "cam", 0, Some("First go.")).unwrap();
+    forget(dir.path(), "cam").unwrap();
+    three_lines().save(dir.path()).unwrap();
+    split(dir.path(), "cam", 5, 2).unwrap();
+    let shaped = lines_of(dir.path(), "cam").unwrap();
+
+    let first = asides(dir.path(), "cam").unwrap()[0].name.clone();
+    put_back(dir.path(), "cam", &first).unwrap();
+    assert_eq!(lines_of(dir.path(), "cam").unwrap().len(), 3);
+
+    // The split is offered in its turn, and goes back.
+    let listed = asides(dir.path(), "cam").unwrap();
+    assert_eq!((listed.len(), listed[0].lines), (1, 0));
+    let weighed = weigh(dir.path(), "cam", &listed[0].name).unwrap();
+    assert_eq!((weighed.fits, weighed.shaped), (0, 2));
+    let (_, lines) = put_back(dir.path(), "cam", &listed[0].name).unwrap();
+    assert_eq!(lines, shaped);
 }
 
 #[test]
@@ -579,7 +616,7 @@ fn work_saved_without_its_words_goes_back_only_by_its_place_on_the_same_transcri
     set_text(dir.path(), "cam", 3, Some("What is this for?")).unwrap();
     // As a file written before the machine's words were kept with a line.
     let mut old = stored(dir.path()).unwrap();
-    old.lines[0].heard = None;
+    (old.lines[0].heard, old.lines[0].heard_s) = (None, None);
     old.save(dir.path()).unwrap();
     forget(dir.path(), "cam").unwrap();
     let name = asides(dir.path(), "cam").unwrap()[0].name.clone();

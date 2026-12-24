@@ -185,17 +185,24 @@ export const text = {
     open: "Put back…",
     title: "Corrections that were set aside",
     intro:
-      "When a transcript is made again, the corrections and speaker labels on the old one are set aside, not deleted. A line can go back wherever the model has heard the same words again.",
+      "When a transcript is made again, the corrections and speaker labels on the old one are set aside, not deleted. A line can go back where the model has heard the same words at the same moment again.",
     entry: (when: string, lines: number) =>
-      `Set aside ${when}: ${lines} corrected or labelled ${lines === 1 ? "line" : "lines"}`,
-    fits: (fits: number, of: number) =>
-      fits === 0 ? "None of these lines can go back." : `${fits} of ${of} ${of === 1 ? "line" : "lines"} can go back.`,
-    done: (fits: number) => `Put back ${fits} ${fits === 1 ? "line" : "lines"}.`,
+      lines === 0
+        ? `Set aside ${when}: lines split or joined, none corrected or labelled`
+        : `Set aside ${when}: ${lines} corrected or labelled ${lines === 1 ? "line" : "lines"}`,
+    fits: (fits: number, of: number, shaped: number) =>
+      fits > 0
+        ? `${fits} of ${of} corrected or labelled ${of === 1 ? "line" : "lines"} can go back.`
+        : shaped > 0
+          ? "The way lines were split and joined can go back."
+          : "None of these lines can go back.",
+    done: (fits: number) =>
+      fits > 0 ? `Put back ${fits} ${fits === 1 ? "line" : "lines"}.` : "Put back the way lines were split and joined.",
     unchecked: (count: number) =>
       `${count} of them ${count === 1 ? "was" : "were"} saved by an older version of the app, which did not keep the model's words with each line. ${count === 1 ? "It goes" : "They go"} back by position alone, so read ${count === 1 ? "it" : "them"} over afterwards.`,
     replaces: "The corrections on this transcript now will be set aside in their turn, and can be put back the same way.",
     replaced: "The corrections that were on this transcript have been set aside in their turn.",
-    left: "These cannot go back, because the model now hears those words differently, or hears them in more than one place. To keep them, make the corrections again by hand:",
+    left: "These cannot go back, because the model now hears those words differently. To keep them, make the corrections again by hand:",
     labelOnly: "(speaker label only)",
     putBack: "Put back",
     close: "Close",

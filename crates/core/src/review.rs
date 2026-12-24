@@ -20,6 +20,10 @@ use crate::transcript::{written_with_spaces, Transcript, Word};
 use crate::{Error, Result};
 
 const SCHEMA_VERSION: u32 = 1;
+/// Set-aside work goes back on words that begin within this many seconds of
+/// where they began before: a model made again times a word a little
+/// differently, but does not move it.
+const SAME_MOMENT_S: f64 = 3.0;
 /// A line the model was less sure of than this is marked until corrected.
 pub const LOW_CONFIDENCE: f32 = 0.6;
 
@@ -42,6 +46,10 @@ pub struct Kept {
     /// stand. Absent in files written before this was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heard: Option<String>,
+    /// When the first of those words begins, in seconds into the source's
+    /// own file. The same words said at another time are another line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heard_s: Option<f64>,
 }
 
 impl Kept {
@@ -165,9 +173,14 @@ pub fn has_work(dir: &Path, source_id: &str) -> bool {
 /// file is renamed to `<id>.<time>.set-aside.json`. Nothing happens if there
 /// is none.
 pub fn set_aside(dir: &Path, source_id: &str) -> Result<()> {
+    set_aside_to(dir, source_id).map(|_| ())
+}
+
+/// [`set_aside`], answering the file the work is now in.
+fn set_aside_to(dir: &Path, source_id: &str) -> Result<Option<PathBuf>> {
     let path = Reviewed::path(dir, source_id);
     if !path.is_file() {
-        return Ok(());
+        return Ok(None);
     }
     // No colons: Windows does not allow them in a file name.
     let stamp: String = now_rfc3339()
@@ -180,7 +193,8 @@ pub fn set_aside(dir: &Path, source_id: &str) -> Result<()> {
         to = folder(dir).join(format!("{source_id}.{stamp}-{n}{ASIDE}"));
         n += 1;
     }
-    fs::rename(&path, &to).map_err(|e| io_error(&path, e))
+    fs::rename(&path, &to).map_err(|e| io_error(&path, e))?;
+    Ok(Some(to))
 }
 
 const ASIDE: &str = ".set-aside.json";
@@ -193,7 +207,8 @@ pub struct Aside {
     pub name: String,
     /// When it was set aside, such as `2026-01-02T03:04:05Z`.
     pub when: String,
-    /// How many of its lines have a correction or a speaker.
+    /// How many of its lines have a correction or a speaker; the others
+    /// were only split or joined.
     pub lines: usize,
 }
 
@@ -217,6 +232,8 @@ pub struct Weighed {
     /// How many of those are put back by their place alone, because the file
     /// was written before the machine's words were kept with each line.
     pub unchecked: usize,
+    /// How many lines that were only split or joined go back.
+    pub shaped: usize,
     /// The corrected or labelled lines that do not go back.
     pub left: Vec<Left>,
     /// Whether there is work on the transcript now, which would be set aside
@@ -254,7 +271,7 @@ fn when(stamp: &str) -> String {
 }
 
 /// The set-aside work on a source in the case in `dir`, newest first. A file
-/// that cannot be read, or holds no correction or speaker, is left out.
+/// that cannot be read is left out.
 pub fn asides(dir: &Path, source_id: &str) -> Result<Vec<Aside>> {
     if !is_valid_id(source_id) {
         return Err(Error::BadCase(format!("invalid source id {source_id:?}")));
@@ -273,15 +290,11 @@ pub fn asides(dir: &Path, source_id: &str) -> Result<Vec<Aside>> {
             continue;
         };
         if let Ok(Some(reviewed)) = Reviewed::read(&entry.path(), source_id) {
-            let lines = reviewed.lines.iter().filter(|l| l.is_work()).count();
-            // Lines that were only split or joined are not worth offering.
-            if lines > 0 {
-                out.push(Aside {
-                    when: when(stamp),
-                    lines,
-                    name,
-                });
-            }
+            out.push(Aside {
+                when: when(stamp),
+                lines: reviewed.lines.iter().filter(|l| l.is_work()).count(),
+                name,
+            });
         }
     }
     out.sort_by(|a, b| b.name.cmp(&a.name));
@@ -307,6 +320,7 @@ fn placed(words: &Words, aside: &Reviewed) -> (Vec<Kept>, Weighed) {
     let mut weighed = Weighed {
         fits: 0,
         unchecked: 0,
+        shaped: 0,
         left: Vec::new(),
         replaces: false,
     };
@@ -321,12 +335,12 @@ fn placed(words: &Words, aside: &Reviewed) -> (Vec<Kept>, Weighed) {
     };
     for line in &aside.lines {
         let n = line.end.saturating_sub(line.first);
-        let at = match &line.heard {
+        let at = match (&line.heard, line.heard_s) {
             _ if n == 0 => None,
-            Some(heard) => words.find(heard, n, line.first),
+            (Some(heard), Some(heard_s)) => words.find(heard, heard_s, n),
             // Nothing to check it by: it goes back only where it was, and
             // only on a transcript of the same sound by the same model.
-            None => (same && line.end <= words.all.len()).then_some(line.first),
+            _ => (same && line.end <= words.all.len()).then_some(line.first),
         };
         match at {
             Some(first) => found.push((
@@ -339,6 +353,7 @@ fn placed(words: &Words, aside: &Reviewed) -> (Vec<Kept>, Weighed) {
                         .and_then(|t| words.corrected(first, first + n, t)),
                     speaker: line.speaker.clone(),
                     heard: None,
+                    heard_s: None,
                 },
                 line,
             )),
@@ -362,6 +377,7 @@ fn placed(words: &Words, aside: &Reviewed) -> (Vec<Kept>, Weighed) {
                 text: None,
                 speaker: None,
                 heard: None,
+                heard_s: None,
             });
         }
     };
@@ -375,7 +391,9 @@ fn placed(words: &Words, aside: &Reviewed) -> (Vec<Kept>, Weighed) {
         at = kept.end;
         if line.is_work() {
             weighed.fits += 1;
-            weighed.unchecked += usize::from(line.heard.is_none());
+            weighed.unchecked += usize::from(line.heard.is_none() || line.heard_s.is_none());
+        } else {
+            weighed.shaped += 1;
         }
         all.push(kept);
     }
@@ -396,7 +414,7 @@ pub fn weigh(dir: &Path, source_id: &str, name: &str) -> Result<Weighed> {
 
 /// Puts the set-aside work called `name` back on a source's transcript as
 /// it now is. A line goes back only where the machine's words it was made
-/// of still stand, wherever they now are; the rest is answered in
+/// of still stand at about the same moment; the rest is answered in
 /// [`Weighed::left`], and the file stays for it. Work on the transcript now
 /// is set aside in its turn, so this can be undone the same way.
 pub fn put_back(dir: &Path, source_id: &str, name: &str) -> Result<(Weighed, Vec<Line>)> {
@@ -406,7 +424,7 @@ pub fn put_back(dir: &Path, source_id: &str, name: &str) -> Result<(Weighed, Vec
         .ok_or_else(|| Error::BadCase(format!("{source_id} has no transcript")))?;
     let words = Words::of(&machine);
     let (kept, mut weighed) = placed(&words, &aside);
-    if weighed.fits == 0 {
+    if weighed.fits + weighed.shaped == 0 {
         return Err(Error::BadCase(
             "none of that work fits the transcript as it now is".to_string(),
         ));
@@ -417,9 +435,9 @@ pub fn put_back(dir: &Path, source_id: &str, name: &str) -> Result<(Weighed, Vec
         .iter()
         .map(|line| words.line(line, &case.speakers))
         .collect();
-    weighed.replaces = has_work(dir, source_id);
-    set_aside(dir, source_id)?;
-    Reviewed {
+    let now = set_aside_to(dir, source_id)?;
+    weighed.replaces = now.is_some();
+    let saved = Reviewed {
         schema_version: SCHEMA_VERSION,
         source_id: source_id.to_string(),
         sha256: machine.sha256.clone(),
@@ -427,12 +445,18 @@ pub fn put_back(dir: &Path, source_id: &str, name: &str) -> Result<(Weighed, Vec
         language: machine.language.clone(),
         lines: kept,
     }
-    .save(dir)?;
+    .save(dir);
+    if let Err(e) = saved {
+        // The work that was in use stays in use.
+        if let Some(now) = now {
+            let _ = fs::rename(now, Reviewed::path(dir, source_id));
+        }
+        return Err(e);
+    }
     if weighed.left.is_empty() {
         // All of it is in use again, so it is no longer offered; the file
-        // itself is kept.
-        let done = path.with_file_name(name.replace(ASIDE, PUT_BACK));
-        fs::rename(&path, &done).map_err(|e| io_error(&path, e))?;
+        // itself is kept. If it cannot be renamed it is only offered again.
+        let _ = fs::rename(&path, path.with_file_name(name.replace(ASIDE, PUT_BACK)));
     }
     Ok((weighed, shown))
 }
@@ -549,6 +573,7 @@ impl<'a> Words<'a> {
                         text: None,
                         speaker: None,
                         heard: None,
+                        heard_s: None,
                     });
                     at = *b;
                 }
@@ -569,19 +594,20 @@ impl<'a> Words<'a> {
         self.said(first, end).join(self.joiner())
     }
 
-    /// Where the `n` words that read `heard` stand: at word `near` if they
-    /// are still there, and otherwise in the one place they are found.
-    fn find(&self, heard: &str, n: usize, near: usize) -> Option<usize> {
+    /// Where the `n` words that read `heard` and began at `heard_s` seconds
+    /// now stand: the one place where those words begin at about that
+    /// moment. The same words said at another time are not it.
+    fn find(&self, heard: &str, heard_s: f64, n: usize) -> Option<usize> {
         let len = self.all.len();
         if n == 0 || n > len {
             return None;
         }
-        let here = |at: usize| at + n <= len && self.heard(at, at + n) == heard;
-        if here(near) {
-            return Some(near);
-        }
-        let mut places =
-            (0..=len - n).filter(|&at| heard.starts_with(&self.all[at].text) && here(at));
+        let mut places = (0..=len - n).filter(|&at| {
+            let word = self.all[at];
+            (word.start_s - heard_s).abs() <= SAME_MOMENT_S
+                && heard.starts_with(&word.text)
+                && self.heard(at, at + n) == heard
+        });
         let first = places.next()?;
         places.next().is_none().then_some(first)
     }
@@ -593,6 +619,7 @@ impl<'a> Words<'a> {
             .filter(|l| !self.untouched(l))
             .map(|mut l| {
                 l.heard = Some(self.heard(l.first, l.end));
+                l.heard_s = Some(self.all[l.first].start_s);
                 l
             })
             .collect()
@@ -865,6 +892,7 @@ pub fn split(dir: &Path, source_id: &str, first: usize, before: usize) -> Result
                 text: text_of(line.first, cut, texts.as_ref().map(|t| &t.0)),
                 speaker: line.speaker.clone(),
                 heard: None,
+                heard_s: None,
             },
             Kept {
                 first: cut,
@@ -872,6 +900,7 @@ pub fn split(dir: &Path, source_id: &str, first: usize, before: usize) -> Result
                 text: text_of(cut, line.end, texts.as_ref().map(|t| &t.1)),
                 speaker: line.speaker,
                 heard: None,
+                heard_s: None,
             },
         ];
         all.splice(at..=at, halves);
@@ -901,6 +930,7 @@ pub fn merge(dir: &Path, source_id: &str, first: usize) -> Result<Vec<Line>> {
             text: text.and_then(|t| words.corrected(a.first, b.end, &t)),
             speaker: a.speaker.or(b.speaker),
             heard: None,
+            heard_s: None,
         };
         all.splice(at..=at + 1, [joined]);
         Ok(())
