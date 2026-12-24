@@ -5,14 +5,14 @@
 //! last finished piece. The speech model itself is behind [`Transcriber`].
 
 use std::fs;
-use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::case::{create_fresh, io_error, is_valid_id, now_rfc3339, remove_if_present, Case};
+use crate::case::{io_error, is_valid_id, now_rfc3339, Case};
 use crate::envelope::frame_rms;
+use crate::versioned;
 use crate::{wav, Error, Result, HOP, SR};
 
 const SCHEMA_VERSION: u32 = 1;
@@ -140,51 +140,26 @@ impl Transcript {
             return Err(Error::BadCase(format!("invalid source id {source_id:?}")));
         }
         let path = Self::path(dir, source_id);
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(io_error(&path, e)),
-        };
-        let bad = |detail: String| Error::BadCase(format!("{}: {detail}", path.display()));
-        let json: serde_json::Value =
-            serde_json::from_slice(&bytes).map_err(|e| bad(e.to_string()))?;
-        match json.get("schema_version").and_then(|v| v.as_u64()) {
-            Some(v) if v == u64::from(SCHEMA_VERSION) => {}
-            Some(v) => return Err(bad(format!("unsupported schema version {v}"))),
-            None => return Err(bad("no schema version".to_string())),
+        let transcript: Option<Transcript> = versioned::read(&path, SCHEMA_VERSION)?;
+        match transcript {
+            Some(t) if t.source_id != source_id => Err(versioned::bad(
+                &path,
+                format!("is for source {:?}", t.source_id),
+            )),
+            transcript => Ok(transcript),
         }
-        let transcript: Transcript =
-            serde_json::from_value(json).map_err(|e| bad(e.to_string()))?;
-        if transcript.source_id != source_id {
-            return Err(bad(format!("is for source {:?}", transcript.source_id)));
-        }
-        Ok(Some(transcript))
     }
 
     /// Writes the transcript in `dir`, replacing the old one in one step.
     pub fn save(&self, dir: &Path) -> Result<()> {
         let folder = folder(dir);
         fs::create_dir_all(&folder).map_err(|e| io_error(&folder, e))?;
-        let path = Self::path(dir, &self.source_id);
-        let tmp = folder.join(format!("{}.json.tmp", self.source_id));
-        let bad = |e: serde_json::Error| Error::BadCase(format!("{}: {e}", path.display()));
-        let mut json = serde_json::to_vec_pretty(self).map_err(bad)?;
-        json.push(b'\n');
-        serde_json::from_slice::<Transcript>(&json).map_err(bad)?;
-
-        let mut file = create_fresh(&tmp)?;
-        file.write_all(&json)
-            .and_then(|()| file.sync_all())
-            .map_err(|e| io_error(&tmp, e))?;
-        // Windows cannot rename a file that is still open.
-        drop(file);
-        fs::rename(&tmp, &path).map_err(|e| io_error(&path, e))
+        versioned::save(&Self::path(dir, &self.source_id), self)
     }
 
     /// Deletes a source's transcript in `dir`, finished or not.
     pub fn remove(dir: &Path, source_id: &str) -> Result<()> {
-        remove_if_present(&folder(dir).join(format!("{source_id}.json.tmp")))?;
-        remove_if_present(&Self::path(dir, source_id))
+        versioned::remove(&Self::path(dir, source_id))
     }
 }
 

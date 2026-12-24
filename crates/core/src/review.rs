@@ -8,15 +8,14 @@
 //! lines keep appearing while a recording is still being transcribed.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::case::{
-    create_fresh, io_error, is_valid_id, now_rfc3339, remove_if_present, Case, Quote, Speaker,
-};
+use crate::case::{io_error, is_valid_id, now_rfc3339, remove_if_present, Case, Quote, Speaker};
 use crate::transcript::{written_with_spaces, Transcript, Word};
+use crate::versioned;
 use crate::{Error, Result};
 
 const SCHEMA_VERSION: u32 = 1;
@@ -113,43 +112,21 @@ impl Reviewed {
     /// The reviewer's work on `source_id` in the file at `path`, if there is
     /// such a file.
     fn read(path: &Path, source_id: &str) -> Result<Option<Reviewed>> {
-        let bytes = match fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(io_error(path, e)),
-        };
-        let bad = |detail: String| Error::BadCase(format!("{}: {detail}", path.display()));
-        let json: serde_json::Value =
-            serde_json::from_slice(&bytes).map_err(|e| bad(e.to_string()))?;
-        match json.get("schema_version").and_then(|v| v.as_u64()) {
-            Some(v) if v == u64::from(SCHEMA_VERSION) => {}
-            Some(v) => return Err(bad(format!("unsupported schema version {v}"))),
-            None => return Err(bad("no schema version".to_string())),
+        let reviewed: Option<Reviewed> = versioned::read(path, SCHEMA_VERSION)?;
+        match reviewed {
+            Some(r) if r.source_id != source_id => Err(versioned::bad(
+                path,
+                format!("is for source {:?}", r.source_id),
+            )),
+            reviewed => Ok(reviewed),
         }
-        let reviewed: Reviewed = serde_json::from_value(json).map_err(|e| bad(e.to_string()))?;
-        if reviewed.source_id != source_id {
-            return Err(bad(format!("is for source {:?}", reviewed.source_id)));
-        }
-        Ok(Some(reviewed))
     }
 
     /// Writes it in `dir`, replacing the old one in one step.
     pub fn save(&self, dir: &Path) -> Result<()> {
         let folder = folder(dir);
         fs::create_dir_all(&folder).map_err(|e| io_error(&folder, e))?;
-        let path = Self::path(dir, &self.source_id);
-        let tmp = folder.join(format!("{}.json.tmp", self.source_id));
-        let bad = |e: serde_json::Error| Error::BadCase(format!("{}: {e}", path.display()));
-        let mut json = serde_json::to_vec_pretty(self).map_err(bad)?;
-        json.push(b'\n');
-
-        let mut file = create_fresh(&tmp)?;
-        file.write_all(&json)
-            .and_then(|()| file.sync_all())
-            .map_err(|e| io_error(&tmp, e))?;
-        // Windows cannot rename a file that is still open.
-        drop(file);
-        fs::rename(&tmp, &path).map_err(|e| io_error(&path, e))
+        versioned::save(&Self::path(dir, &self.source_id), self)
     }
 
     /// Whether this was made on top of `machine` as it now is.
@@ -420,7 +397,7 @@ pub fn put_back(dir: &Path, source_id: &str, name: &str) -> Result<(Weighed, Vec
 /// work on it aside: it was about words that are gone.
 pub fn forget(dir: &Path, source_id: &str) -> Result<()> {
     set_aside(dir, source_id)?;
-    remove_if_present(&folder(dir).join(format!("{source_id}.json.tmp")))?;
+    versioned::remove_tmp(&Reviewed::path(dir, source_id))?;
     Transcript::remove(dir, source_id)
 }
 

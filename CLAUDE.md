@@ -54,7 +54,7 @@ Cargo workspace of four crates: `plainview-core` (library, no UI dependency), `p
 2. **Decode** (`media`, `wav`): shells out to ffmpeg for 16 kHz mono, dropping a dead stereo channel, and writes `derived/audio/<id>.wav` in the case folder via a `.part` file. A missing WAV is decoded again.
 3. **Sync** (`envelope` → `correlate` → `drift` → `sync`): 10 ms log-energy envelopes, FFT cross-correlation of every pair with a confidence `z`, offsets chained along the most confident links, windowed lags fitted to a per-camera clock rate, then sources whose audio is the same recording grouped into tracks (metadata only).
 
-`case` owns the case folder: `case.json` (sources, sync result, manual offsets, processing log; versioned, written atomically) plus `derived/`, which is safe to delete. Sources are referenced by path, never copied.
+`case` owns the case folder: `case.json` (sources, sync result, manual offsets, processing log; versioned, written atomically) plus `derived/`, which is safe to delete. Sources are referenced by path, never copied. `versioned` is the one place that says how a versioned JSON file in the case folder (`case.json`, a machine transcript, the reviewer's work) is read and replaced: the version is checked before anything is made of the contents, and a save is written beside the file, read back, flushed and renamed over it.
 
 `playback` makes what the window can show: playback copies of sources the web view cannot play (in `derived/playback/`, only ever shown, never the file of record) and generated clips for the self-test.
 

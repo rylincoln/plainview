@@ -14,6 +14,7 @@ pub mod playback;
 pub mod review;
 pub mod sync;
 pub mod transcript;
+pub mod versioned;
 pub mod wav;
 
 pub use error::{Error, Result};

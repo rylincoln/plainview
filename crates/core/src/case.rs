@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::media::ChannelChoice;
 use crate::sync::SyncResult;
+use crate::versioned;
 use crate::{Error, Result};
 
 const SCHEMA_VERSION: u32 = 1;
@@ -186,23 +187,9 @@ impl Case {
     /// Reads the case in `dir`.
     pub fn open(dir: &Path) -> Result<Case> {
         let path = dir.join(CASE_FILE);
-        let bytes = fs::read(&path).map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound => {
-                Error::BadCase(format!("no case found in {}", dir.display()))
-            }
-            _ => io_error(&path, e),
-        })?;
-        let bad = |detail: String| Error::BadCase(format!("{}: {detail}", path.display()));
-
-        // The version is checked first: another schema may not parse as this one.
-        let json: serde_json::Value =
-            serde_json::from_slice(&bytes).map_err(|e| bad(e.to_string()))?;
-        match json.get("schema_version").and_then(|v| v.as_u64()) {
-            Some(v) if v == u64::from(SCHEMA_VERSION) => {}
-            Some(v) => return Err(bad(format!("unsupported schema version {v}"))),
-            None => return Err(bad("no schema version".to_string())),
-        }
-        let case: Case = serde_json::from_value(json).map_err(|e| bad(e.to_string()))?;
+        let case: Case = versioned::read(&path, SCHEMA_VERSION)?
+            .ok_or_else(|| Error::BadCase(format!("no case found in {}", dir.display())))?;
+        let bad = |detail: String| versioned::bad(&path, detail);
         // Ids become file names, so one such as `../x` must not get in.
         if let Some(id) = case.ids().find(|id| !is_valid_id(id)) {
             return Err(bad(format!("invalid source id {id:?}")));
@@ -254,21 +241,7 @@ impl Case {
     /// Writes `case.json` in `dir`, replacing it in one step. A case that could
     /// not be read back is [`Error::BadCase`], and the old file stays.
     pub fn save(&self, dir: &Path) -> Result<()> {
-        let path = dir.join(CASE_FILE);
-        let tmp = dir.join("case.json.tmp");
-        let bad = |e: serde_json::Error| Error::BadCase(format!("{}: {e}", path.display()));
-        let mut json = serde_json::to_vec_pretty(self).map_err(bad)?;
-        json.push(b'\n');
-        // JSON has no NaN or infinity: they are written as null without an error.
-        serde_json::from_slice::<Case>(&json).map_err(bad)?;
-
-        let mut file = create_fresh(&tmp)?;
-        file.write_all(&json)
-            .and_then(|()| file.sync_all())
-            .map_err(|e| io_error(&tmp, e))?;
-        // Windows cannot rename a file that is still open.
-        drop(file);
-        fs::rename(&tmp, &path).map_err(|e| io_error(&path, e))
+        versioned::save(&dir.join(CASE_FILE), self)
     }
 
     /// An id for the source at `path`, made from its file name and unused in
