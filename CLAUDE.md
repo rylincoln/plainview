@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Plainview will be a local desktop app (Tauri 2, Rust core, React front end) for reviewing police recordings of one encounter from several cameras: synced playback, transcripts, flags, exports. Stage 1 of 6 is done: a Rust core library that fingerprints videos, decodes their audio and places every camera on one shared timeline, plus a command-line harness for acceptance checks. Stage 2 (app shell and synced viewer) is built but not yet checked by hand; see "Not yet checked" in its plan. Stages 3 (transcription), 4 (correcting transcripts and labelling speakers), 5 (flags and exports) and 6 (installers and release automation) are built on top of it. Versions 0.1.0 and 0.2.0 are out as test builds; pushing a tag or publishing a release is done only when the owner asks. `docs/screenshot.png` in the README shows made-up clips, as the synthetic-data rule requires.
+Plainview will be a local desktop app (Tauri 2, Rust core, React front end) for reviewing police recordings of one encounter from several cameras: synced playback, transcripts, flags, exports. Stage 1 of 6 is done: a Rust core library that fingerprints videos, decodes their audio and places every camera on one shared timeline, plus a command-line harness for acceptance checks. Stage 2 (app shell and synced viewer) is built but not yet checked by hand; see "Not yet checked" in its plan. Stages 3 (transcription), 4 (correcting transcripts and labelling speakers), 5 (flags and exports) and 6 (installers and release automation) are built on top of it. Versions 0.1.0 and 0.2.0 are out as test builds for every system. Version 0.3.0 is being made as the first release, for Macs with Apple Silicon only; the other systems stay on 0.2.0. Pushing a tag or publishing a release is done only when the owner asks. `docs/screenshot.png` in the README shows made-up clips, as the synthetic-data rule requires.
 
 - Spec for the whole app: `docs/superpowers/specs/2026-12-22-footage-review-desktop-app-design.md`. Read it before adding a stage or making a product decision; its anti-goals and "order of work" bind later stages.
 - Plan for stage 2: `docs/superpowers/plans/2026-12-22-plainview-app-shell-viewer.md`.
@@ -12,6 +12,7 @@ Plainview will be a local desktop app (Tauri 2, Rust core, React front end) for 
 - Plan for stage 4: `docs/superpowers/plans/2026-12-23-plainview-transcript-editing.md`.
 - Plan for stage 5: `docs/superpowers/plans/2026-12-23-plainview-flags-exports.md`.
 - Plan for stage 6: `docs/superpowers/plans/2026-12-23-plainview-installers.md`.
+- Design and plan for the first release: `docs/superpowers/specs/2026-12-25-first-release-apple-silicon-design.md`, `docs/superpowers/plans/2026-12-25-plainview-first-release.md`.
 - Plan for the core: `docs/superpowers/plans/2026-12-22-plainview-core-sync.md`. Read it before changing sync, track grouping, decode or case storage.
 - In every plan the section "Amendments made during execution" overrides the text above it and lists known limits.
 
@@ -42,7 +43,7 @@ cargo run --release -p plainview-cli -- compare --case <case-dir> --reference <s
 
 CI runs all of these except the `cargo run` lines and `pnpm tauri dev` on Linux and Windows. macOS is not in CI: run them locally on macOS before merging. Paths and process handling must work on all three.
 
-The `release` workflow is separate: it runs on a `v*` tag, by hand, and on a push that changes it or `scripts/`, and builds installers on Linux, Windows and both kinds of Mac. README, "Making a release", has the steps.
+The `release` workflow is separate: it runs on a `v*` tag, by hand, and on a push that changes it or `scripts/`, and builds and checks installers on Linux, Windows and both kinds of Mac. It makes no release. The release itself is one disk image for Apple Silicon, made on such a Mac by `scripts/release-macos.sh` (plain: rehearsal; `--draft`: a draft release from the tagged commit; `--draft --replace`: again after a fix; `--notes`: the draft's text from `.github/release-notes.md`). The script never tags, pushes or publishes. The file that is published is the file a person checked with `docs/release-checklist.md`, never a rebuild. README, "Making a release", has the steps.
 
 ## Architecture
 
@@ -74,7 +75,9 @@ A flag (`case.json`) is a position in one source's own file, never a timeline ti
 
 ### Installers
 
-`crates/app/tauri.release.conf.json` is merged over `tauri.conf.json` only for a release build (`pnpm tauri build --config ...`); the base file keeps bundling off, so tests and `--no-bundle` builds need nothing extra. ffmpeg and ffprobe travel as a resource folder, `ffmpeg/bin`, not as Tauri "sidecars", which a `.deb` would install as `/usr/bin/ffmpeg`. `scripts/fetch-ffmpeg.mjs` (Windows, Linux) and `scripts/build-ffmpeg-macos.sh` put them in `crates/app/ffmpeg/`, which git ignores; both pin what they take by SHA-256. Programs are looked for in the folder from Settings, then the bundled one, then `PATH` (`Session::tools`). An installed app started with `--tools-report <file>` writes which ones it would use and quits; the release workflow checks every installer that way.
+`crates/app/tauri.release.conf.json` is merged over `tauri.conf.json` only for a release build (`pnpm tauri build --config ...`); the base file keeps bundling off, so tests and `--no-bundle` builds need nothing extra. ffmpeg and ffprobe travel as a resource folder, `ffmpeg/bin`, not as Tauri "sidecars", which a `.deb` would install as `/usr/bin/ffmpeg`. `scripts/fetch-ffmpeg.mjs` (Windows, Linux) and `scripts/build-ffmpeg-macos.sh` put them in `crates/app/ffmpeg/`, which git ignores; both pin what they take by SHA-256. Programs are looked for in the folder from Settings, then the bundled one, then `PATH` (`Session::tools`). An installed app started with `--tools-report <file>` writes which ones it would use and quits; the release workflow and the release script check every installer that way.
+
+The check for a new version (`update.rs`) counts a release only if it has a file for this kind of computer (`Computer::takes`, by how the file's name ends), so a release for one system is not announced on the others.
 
 ### App
 

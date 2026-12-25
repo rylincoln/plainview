@@ -21,12 +21,15 @@ patterns with a scripted conversation spoken by a computer voice.*
 
 ## Status
 
-Early development. Test versions, 0.2.0 the newest, are on the
-[releases page](https://github.com/rylincoln/plainview/releases), with
-installers for Windows, both kinds of Mac and Linux; see "Installers" for
-which file to take and the warning your system shows first. Nobody had run
-those installers by hand when they were published, so reports of what works
-and what does not are the most useful thing you can send.
+Version 0.3.0 is the first release, and it is for Macs with Apple Silicon:
+get the disk image from the
+[releases page](https://github.com/rylincoln/plainview/releases). It was
+built on such a Mac; see "Installers" for the warning macOS shows first.
+
+Windows, Linux and Macs with an Intel processor have the 0.2.0 test build,
+on the same page. Nobody had run those installers by hand when they were
+published, so reports of what works and what does not are the most useful
+thing you can send.
 
 - Everything listed above is built and covered by automated tests on Linux
   and Windows, and by the same tests run on macOS.
@@ -77,10 +80,11 @@ Twice, and only when you have said it may:
 
 - to download a speech model, when you ask for one (see below);
 - to ask GitHub whether a newer version is out, each time it starts, if you
-  answered yes when it asked. It tells you when there is one, test versions
-  included, and installs nothing. The request carries the app's name and version and nothing about
-  you or your cases; GitHub sees your internet address, as any website does.
-  You can turn it off under Settings.
+  answered yes when it asked. It tells you when there is one that has a file
+  for your kind of computer, test versions included, and installs nothing.
+  The request carries the app's name and version and nothing about you or
+  your cases; GitHub sees your internet address, as any website does. You can
+  turn it off under Settings.
 
 ### Transcripts and the one download
 
@@ -139,13 +143,17 @@ it has only been run on macOS.
 
 ## Installers
 
-A version tag makes installers on GitHub Actions and gathers them in a draft
-release: a setup program for Windows 10 and 11, a disk image for Macs with
-Apple Silicon and one for Intel Macs, and a `.deb`, `.rpm` and AppImage for
-Linux. Each is built only after the whole test suite has passed on that
-system, and each installed app is started once to check that it finds the
-ffmpeg inside it. That is all a machine can check: whether video plays well
-on a given computer is for a person to see.
+The release is a disk image for Macs with Apple Silicon. It is built and
+checked on such a Mac with `scripts/release-macos.sh`, and a person installs
+that very file and works through `docs/release-checklist.md` before it is
+published.
+
+For every other system there are only test builds: a setup program for
+Windows 10 and 11, a disk image for Intel Macs, and a `.deb`, `.rpm` and
+AppImage for Linux. GitHub Actions builds each one after the whole test suite
+has passed on that system, and starts each installed app once to check that
+it finds the ffmpeg inside it. That is all a machine can check: whether video
+plays well on a given computer is for a person to see, and nobody has yet.
 
 The installers carry `ffmpeg` and `ffprobe`, so nothing else needs
 installing. They are separate programs under the LGPL; `THIRD-PARTY.md` says
@@ -155,41 +163,56 @@ Microsoft's WebView2, which Windows 11 already has.
 **The installers are not signed**, because signing needs paid certificates
 the project does not have. So each system warns before running one:
 
-- **Windows:** "Windows protected your PC". Choose "More info", then "Run
-  anyway".
 - **macOS:** the first time you open the app it is refused. Open System
   Settings, go to Privacy & Security, and choose "Open Anyway".
+- **Windows:** "Windows protected your PC". Choose "More info", then "Run
+  anyway".
 - **Linux:** make the AppImage runnable first (`chmod +x`).
 
 Every release lists SHA-256 checksums of its files in `SHA256SUMS.txt`.
 
 ### Making a release
 
+A release is made on a Mac with Apple Silicon and holds one file, the disk
+image for such Macs. Needs `gh`, signed in.
+
 1. Set the new version in `crates/app/tauri.conf.json`, `package.json` and
    each crate's `Cargo.toml`; `node scripts/check-version.mjs` checks that
-   they agree.
-2. Tag that commit `v<version>` and push the tag.
-3. When the `release` workflow has finished, read the draft release it made,
-   try an installer, and publish it.
+   they agree. Write `.github/release-notes.md` for it.
+2. Rehearse: `sh scripts/release-macos.sh`. It runs every test, builds the
+   disk image, checks that the app in it finds its own ffmpeg, and leaves
+   the file and its checksum in `target/release-out/v<version>/`.
+3. Tag that commit `v<version>` and push the tag.
+4. `sh scripts/release-macos.sh --draft` does the same again from the tagged
+   commit and leaves a draft release on GitHub.
+5. Download the disk image from the draft in a browser, install it, and work
+   through `docs/release-checklist.md`.
+6. Put what was checked into the release notes, here and in the plans, and
+   commit that; the tag stays where it is. `sh scripts/release-macos.sh
+   --notes` gives the draft the notes as they now read.
+7. Publish the draft.
 
-The workflow drafts a release only when all four builds pass. If GitHub has
-no Apple Silicon machine free, build that disk image on a Mac with the
-commands below, and make the release by hand from it and the files attached
-to the workflow run (`gh run download`, then `gh release create`).
+The script never sets a version, makes or pushes a tag, or publishes. If the
+check finds something that has to be fixed first, fix it, move the tag to the
+new commit, and run `sh scripts/release-macos.sh --draft --replace`, which
+makes the draft again from the new build. Once a release is published, a fix
+is a new version.
 
-To try the release build without a tag, start the `release` workflow by hand
-from the Actions page; it also runs on any push that changes the workflow or
-`scripts/`. The installers are then attached to the run and no release is
-made. To build one on your own computer, fetch ffmpeg first
-(`node scripts/fetch-ffmpeg.mjs`, or `sh scripts/build-ffmpeg-macos.sh` on a
-Mac), then:
+A tag no longer makes a release on GitHub. The `release` workflow builds and
+checks the installers for all four systems on a tag, when started by hand
+from the Actions page, and on any push that changes it or `scripts/`, and
+attaches them to the run. To publish a test build for the other systems, take
+the files from a run and make the release by hand (`gh run download`, then
+`gh release create --prerelease`). To build an installer on your own
+computer, fetch ffmpeg first (`node scripts/fetch-ffmpeg.mjs`, or
+`sh scripts/build-ffmpeg-macos.sh` on a Mac), then:
 
     pnpm tauri build --config crates/app/tauri.release.conf.json
 
 To move to a newer ffmpeg, change the pinned build and checksums at the top
 of those two scripts.
 
-Signing on macOS is wired but has never been tried: the workflow passes
+Signing on macOS is wired in the workflow but has never been tried: it passes
 Tauri's signing variables (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`,
 `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`) from
 repository secrets of the same names when they exist. Expect the two ffmpeg
