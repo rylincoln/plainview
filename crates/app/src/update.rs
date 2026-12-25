@@ -115,9 +115,8 @@ pub fn api_url(repository: &str) -> Option<String> {
 /// them if it is newer than `current`, whether it was published as a full
 /// release or as a test version; drafts do not count, and neither does a
 /// release with no file for `computer`, so nobody is sent to a page that has
-/// nothing for them. `agent` names this
-/// program to the server and `releases` is the page a person is sent to. No
-/// release at all is not an error.
+/// nothing for them. `agent` names this program to the server and `releases`
+/// is the page a person is sent to. No release at all is not an error.
 pub fn check_at(
     api: &str,
     current: &str,

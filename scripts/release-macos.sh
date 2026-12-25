@@ -7,6 +7,9 @@
 #   sh scripts/release-macos.sh --draft            then leaves a draft release
 #   sh scripts/release-macos.sh --draft --replace  the same, in place of an
 #                                                  earlier draft for this tag
+#   sh scripts/release-macos.sh --draft --built    makes the draft from the
+#                                                  file a run without --built
+#                                                  already made of this commit
 #   sh scripts/release-macos.sh --notes            builds nothing; gives the
 #                                                  draft the release notes as
 #                                                  they read now
@@ -17,7 +20,7 @@
 set -eu
 
 usage() {
-  echo "usage: sh scripts/release-macos.sh [--draft [--replace] | --notes]" >&2
+  echo "usage: sh scripts/release-macos.sh [--draft [--replace] [--built] | --notes]" >&2
   exit 1
 }
 stop() {
@@ -25,16 +28,18 @@ stop() {
   exit 1
 }
 
-draft=no replace=no notes=no
+draft=no replace=no notes=no built=no
 for arg in "$@"; do
   case "$arg" in
     --draft) draft=yes ;;
     --replace) replace=yes ;;
     --notes) notes=yes ;;
+    --built) built=yes ;;
     *) usage ;;
   esac
 done
 if [ "$replace" = yes ] && [ "$draft" = no ]; then usage; fi
+if [ "$built" = yes ] && [ "$draft" = no ]; then usage; fi
 if [ "$notes" = yes ] && [ "$draft" = yes ]; then usage; fi
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -51,6 +56,9 @@ version=$(node -p "require('./crates/app/tauri.conf.json').version")
 tag="v$version"
 out="$root/target/release-out/$tag"
 notes_file="$root/.github/release-notes.md"
+# Scratch files go here and are cleared away however this ends.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
 
 # What GitHub has for this tag: "none", "draft" or "published", or "unknown"
 # when it could not be asked. Only a plain answer that there is no such
@@ -78,7 +86,7 @@ need_gh() {
 
 # The release's text: the notes as they read now, then the checksum in $1.
 text_with() {
-  text=$(mktemp)
+  text="$tmp/notes.md"
   cat "$notes_file" > "$text"
   printf '\nSHA-256 of the disk image: `%s`\n' "$1" >> "$text"
   echo "$text"
@@ -94,7 +102,7 @@ if [ "$notes" = yes ]; then
   if grep -q "TO FILL" "$notes_file"; then
     stop "The release notes still have parts marked TO FILL."
   fi
-  got=$(mktemp -d)
+  got="$tmp"
   gh release download "$tag" --pattern SHA256SUMS.txt --dir "$got" > /dev/null 2>&1 ||
     stop "SHA256SUMS.txt could not be fetched from the draft for $tag."
   sum=$(awk '/\.dmg$/ { print $1; exit }' "$got/SHA256SUMS.txt")
@@ -140,6 +148,14 @@ elif ! git tag --points-at HEAD | grep -qx "$tag"; then
   echo "Rehearsal: this commit is not tagged $tag."
 fi
 
+if [ "$built" = yes ]; then
+  # The file an earlier run tested, built and gathered, if it is of this
+  # very commit and still whole.
+  [ "$(cat "$out/COMMIT" 2> /dev/null)" = "$(git rev-parse HEAD)" ] &&
+    (cd "$out" && shasum -a 256 -c SHA256SUMS.txt > /dev/null 2>&1) ||
+    stop "There is no whole build of this commit in target/release-out/$tag; run without --built."
+else
+
 if [ ! -x crates/app/ffmpeg/bin/ffmpeg ] || [ ! -x crates/app/ffmpeg/bin/ffprobe ]; then
   sh scripts/build-ffmpeg-macos.sh
 fi
@@ -162,7 +178,7 @@ app=$(ls -d "$bundle"/macos/*.app)
 dmg=$(ls "$bundle"/dmg/*_aarch64.dmg)
 codesign --verify --deep --strict --verbose=2 "$app"
 hdiutil verify "$dmg"
-report=$(mktemp)
+report="$tmp/tools.txt"
 "$app"/Contents/MacOS/* --tools-report "$report" || true
 node scripts/check-tools-report.mjs "$report"
 
@@ -175,6 +191,11 @@ mkdir -p "$out"
 cp "$dmg" "$out/"
 name=$(basename "$dmg")
 (cd "$out" && shasum -a 256 "$name" > SHA256SUMS.txt)
+git rev-parse HEAD > "$out/COMMIT"
+
+fi
+
+name=$(awk '{ print $2; exit }' "$out/SHA256SUMS.txt")
 sum=$(awk '{ print $1; exit }' "$out/SHA256SUMS.txt")
 echo "$out/$name"
 echo "$out/SHA256SUMS.txt"

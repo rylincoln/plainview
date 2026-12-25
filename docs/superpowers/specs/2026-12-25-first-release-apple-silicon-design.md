@@ -148,3 +148,4 @@ The owner does the looking. What I can do without the screen: run the script, th
 
 - 2026-12-25: the owner waived the name check.
 - 2026-12-25: at the owner's word the workflow no longer builds for Apple Silicon at all, since that disk image is made locally. Section 3's "all four systems" now reads Linux, Windows and Intel Macs.
+- 2026-12-25: the owner chose to publish at once, as 0.3.1 (there is no 0.3.0), before the hand check of the installed copy. Goal 2 and the first anti-goal are set aside for this release; the release notes say what was and was not checked, and the checklist stays for the check that follows and for later releases. The script gained `--draft --built`.

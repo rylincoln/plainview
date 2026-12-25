@@ -21,10 +21,12 @@ patterns with a scripted conversation spoken by a computer voice.*
 
 ## Status
 
-Version 0.3.0 is being made as the first release, and it is for Macs with
-Apple Silicon. Once it is out, its disk image is on the
-[releases page](https://github.com/rylincoln/plainview/releases); see
-"Installers" for the warning macOS shows first.
+Version 0.3.1 is the first release, and it is for Macs with Apple Silicon:
+get the disk image from the
+[releases page](https://github.com/rylincoln/plainview/releases), and see
+"Installers" for the warning macOS shows first. It was built and tested on
+such a Mac, but nobody had installed that disk image and worked through a
+whole case in it when it was published.
 
 Windows, Linux and Macs with an Intel processor have the 0.2.0 test build,
 on the same page. Nobody had run those installers by hand when they were
@@ -146,7 +148,8 @@ it has only been run on macOS.
 The release is a disk image for Macs with Apple Silicon. It is built and
 checked on such a Mac with `scripts/release-macos.sh`, and a person installs
 that very file and works through `docs/release-checklist.md` before it is
-published.
+published. (0.3.1 went out before that check was done; its release notes say
+so.)
 
 For every other system there are only test builds: a setup program for
 Windows 10 and 11, a disk image for Intel Macs, and a `.deb`, `.rpm` and
@@ -196,7 +199,9 @@ The script never sets a version, makes or pushes a tag, or publishes. If the
 check finds something that has to be fixed first, fix it, move the tag to the
 new commit, and run `sh scripts/release-macos.sh --draft --replace`, which
 makes the draft again from the new build. Once a release is published, a fix
-is a new version.
+is a new version. Adding `--built` to `--draft` skips the tests and the build
+and uses the file an earlier run already made of the same commit, for when
+only the last step failed.
 
 A tag no longer makes a release on GitHub. The `release` workflow builds and
 checks the installers for Linux, Windows and Intel Macs on a tag, when started by hand

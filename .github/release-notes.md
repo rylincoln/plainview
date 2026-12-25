@@ -2,11 +2,11 @@ A desktop app for reviewing video recordings of one event from several cameras: 
 
 **This is the first release, and it is for Macs with Apple Silicon** (an M1 or later). Download the file ending in `_aarch64.dmg`, open it, and drag the app to Applications.
 
-**What a person checked.** TO FILL: what was done by hand in the installed app before this was published, and what is known not to work.
+**What has and has not been checked.** The disk image was built on a Mac with Apple Silicon after the whole test suite passed there, and the app inside it was started once to confirm that it finds its own ffmpeg. The app has been used on such a Mac run from its source, and lining up, transcribing and exporting have been run on real recordings from the command line. Nobody had yet installed this disk image and worked through a whole case in it when this was published, so please report what you find.
 
-**The app is not signed**, because signing needs a paid certificate the project does not have. So macOS refuses it the first time you open it. TO FILL: the exact words macOS shows, and the steps to open it anyway.
+**The app is not signed**, because signing needs a paid certificate the project does not have. So macOS refuses it the first time you open it. Open System Settings, go to Privacy & Security, and choose "Open Anyway".
 
-**Windows, Linux and Macs with an Intel processor** have no file here. Nobody has yet tried the app on them, so they stay on the [0.2.0 test build](https://github.com/rylincoln/plainview/releases/tag/v0.2.0), which has installers for all of them. If a 0.2.0 copy on one of those systems tells you version 0.3.0 is out, there is nothing here for it and the notice can be ignored. Reports of what works there are the most useful thing you can send.
+**Windows, Linux and Macs with an Intel processor** have no file here. Nobody has yet tried the app on them, so they stay on the 0.2.0 test build, further down the releases page, which has installers for all of them. If a 0.2.0 copy on one of those systems tells you a newer version is out, there is nothing here for it and the notice can be ignored. Reports of what works there are the most useful thing you can send.
 
 **New since 0.2.0**
 

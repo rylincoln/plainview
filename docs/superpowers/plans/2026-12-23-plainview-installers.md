@@ -46,6 +46,7 @@ Plan 3 settled that the stage 2 on-screen acceptance would be closed before this
 
 These override the text above.
 
+- **A tag no longer drafts a release** (2026-12-25). The release is one disk image for Macs with Apple Silicon, made on such a Mac by `scripts/release-macos.sh`; the workflow builds and checks the installers for Linux, Windows and Intel Macs and attaches them to the run, and makes no release. See `docs/superpowers/plans/2026-12-25-plainview-first-release.md`.
 - **The bundled folder is `ffmpeg/bin`**, with the licence texts and a `README.txt` naming the source beside it.
 - **Windows bundles the build with shared libraries** (smaller); **Linux bundles the one where each program is one file.** The AppImage tool follows every library it finds and could not work out how ffmpeg's shared ones find each other. That makes the Linux installers large.
 - **The macOS ffmpeg is built without network support**, and its playback copies may use the system's software encoder: a Mac with no hardware encoder to offer, such as GitHub's Intel one, could otherwise make none.
