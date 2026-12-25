@@ -43,7 +43,7 @@ cargo run --release -p plainview-cli -- compare --case <case-dir> --reference <s
 
 CI runs all of these except the `cargo run` lines and `pnpm tauri dev` on Linux and Windows. macOS is not in CI: run them locally on macOS before merging. Paths and process handling must work on all three.
 
-The `release` workflow is separate: it runs on a `v*` tag, by hand, and on a push that changes it or `scripts/`, and builds and checks installers on Linux, Windows and both kinds of Mac. It makes no release. The release itself is one disk image for Apple Silicon, made on such a Mac by `scripts/release-macos.sh` (plain: rehearsal; `--draft`: a draft release from the tagged commit; `--draft --replace`: again after a fix; `--notes`: the draft's text from `.github/release-notes.md`). The script never tags, pushes or publishes. The file that is published is the file a person checked with `docs/release-checklist.md`, never a rebuild. README, "Making a release", has the steps.
+The `release` workflow is separate: it runs on a `v*` tag, by hand, and on a push that changes it or `scripts/`, and builds and checks installers on Linux, Windows and Intel Macs. It makes no release and does not build for Apple Silicon, which is built only locally. The release itself is one disk image for Apple Silicon, made on such a Mac by `scripts/release-macos.sh` (plain: rehearsal; `--draft`: a draft release from the tagged commit; `--draft --replace`: again after a fix; `--notes`: the draft's text from `.github/release-notes.md`). The script never tags, pushes or publishes. The file that is published is the file a person checked with `docs/release-checklist.md`, never a rebuild. README, "Making a release", has the steps.
 
 ## Architecture
 

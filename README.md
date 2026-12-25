@@ -199,7 +199,7 @@ makes the draft again from the new build. Once a release is published, a fix
 is a new version.
 
 A tag no longer makes a release on GitHub. The `release` workflow builds and
-checks the installers for all four systems on a tag, when started by hand
+checks the installers for Linux, Windows and Intel Macs on a tag, when started by hand
 from the Actions page, and on any push that changes it or `scripts/`, and
 attaches them to the run. To publish a test build for the other systems, take
 the files from a run and make the release by hand (`gh run download`, then

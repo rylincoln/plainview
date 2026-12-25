@@ -143,3 +143,8 @@ The owner does the looking. What I can do without the screen: run the script, th
 
 - **The name.** The 2026-12-22 spec says a proper check (USPTO register, app stores) must happen before the first public release. The identifier `io.github.rylincoln.plainview` is already fixed in the two public test builds, but a full release is the point after which changing it costs users their settings. This is the owner's to do or to waive before publishing; nothing in this design depends on the answer unless the name changes.
 - **Signing for the release after this one.**
+
+## Changes after approval
+
+- 2026-12-25: the owner waived the name check.
+- 2026-12-25: at the owner's word the workflow no longer builds for Apple Silicon at all, since that disk image is made locally. Section 3's "all four systems" now reads Linux, Windows and Intel Macs.

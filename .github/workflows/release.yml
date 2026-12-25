@@ -1,10 +1,11 @@
 name: release
 
 # A version tag, a run by hand, or a push that changes the release machinery
-# builds and checks the installers on all four systems and attaches them to
-# the run. No release is made here: the one for Macs with Apple Silicon is
-# made on such a Mac by scripts/release-macos.sh, and a test build for the
-# other systems is made by hand from the files attached to a run.
+# builds and checks the installers for Linux, Windows and Intel Macs and
+# attaches them to the run. Macs with Apple Silicon are not built here: that
+# disk image is the release, and is made on such a Mac by
+# scripts/release-macos.sh. No release is made here either; a test build for
+# the other systems is made by hand from the files attached to a run.
 on:
   push:
     tags: ["v*"]
@@ -41,8 +42,6 @@ jobs:
             bundles: nsis
           # The app itself is asked for too, or it is cleared away once the
           # disk image is made and cannot be checked.
-          - os: macos-latest
-            bundles: app,dmg
           - os: macos-26-intel
             bundles: app,dmg
     runs-on: ${{ matrix.os }}
