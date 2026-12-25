@@ -260,3 +260,21 @@ fn a_release_with_no_files_or_odd_ones_is_never_offered() {
         assert_eq!(ask(&serve("200 OK", &body), "0.2.0"), Ok(None), "{assets}");
     }
 }
+
+#[test]
+fn this_computer_is_one_installers_are_made_for_or_none() {
+    let made_for = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some(Computer::MacArm)
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        Some(Computer::MacIntel)
+    } else if cfg!(target_os = "windows") {
+        // The setup program also runs on Windows on ARM.
+        Some(Computer::Windows)
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        Some(Computer::Linux)
+    } else {
+        // Linux on ARM, for one: the Linux files are for x86-64 only.
+        None
+    };
+    assert_eq!(Computer::this(), made_for);
+}

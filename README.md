@@ -21,10 +21,10 @@ patterns with a scripted conversation spoken by a computer voice.*
 
 ## Status
 
-Version 0.3.0 is the first release, and it is for Macs with Apple Silicon:
-get the disk image from the
-[releases page](https://github.com/rylincoln/plainview/releases). It was
-built on such a Mac; see "Installers" for the warning macOS shows first.
+Version 0.3.0 is being made as the first release, and it is for Macs with
+Apple Silicon. Once it is out, its disk image is on the
+[releases page](https://github.com/rylincoln/plainview/releases); see
+"Installers" for the warning macOS shows first.
 
 Windows, Linux and Macs with an Intel processor have the 0.2.0 test build,
 on the same page. Nobody had run those installers by hand when they were

@@ -46,8 +46,10 @@ impl Computer {
         } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
             Some(Computer::MacIntel)
         } else if cfg!(target_os = "windows") {
+            // The setup program also runs on Windows on ARM.
             Some(Computer::Windows)
-        } else if cfg!(target_os = "linux") {
+        } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            // The Linux files are for x86-64 only.
             Some(Computer::Linux)
         } else {
             None
