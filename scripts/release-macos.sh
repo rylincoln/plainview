@@ -52,15 +52,28 @@ tag="v$version"
 out="$root/target/release-out/$tag"
 notes_file="$root/.github/release-notes.md"
 
-# What GitHub has for this tag: "none", "draft" or "published".
+# What GitHub has for this tag: "none", "draft" or "published", or "unknown"
+# when it could not be asked. Only a plain answer that there is no such
+# release counts as none, so a lost connection is never taken for one.
 released() {
-  if ! state=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null); then
-    echo none
-  elif [ "$state" = true ]; then
-    echo draft
+  if state=$(gh release view "$tag" --json isDraft --jq .isDraft 2>&1); then
+    case "$state" in
+      true) echo draft ;;
+      false) echo published ;;
+      *) echo unknown ;;
+    esac
   else
-    echo published
+    case "$state" in
+      *"release not found"*) echo none ;;
+      *) echo unknown ;;
+    esac
   fi
+}
+unknown="GitHub could not be asked about a release for $tag; nothing was changed."
+
+need_gh() {
+  command -v gh > /dev/null && gh auth status > /dev/null 2>&1 ||
+    stop "gh is not installed or not signed in."
 }
 
 # The release's text: the notes as they read now, then the checksum in $1.
@@ -72,30 +85,57 @@ text_with() {
 }
 
 if [ "$notes" = yes ]; then
+  need_gh
   case "$(released)" in
     none) stop "There is no draft release for $tag to give notes to." ;;
     published) stop "The release $tag is published; this changes only a draft." ;;
+    unknown) stop "$unknown" ;;
   esac
+  if grep -q "TO FILL" "$notes_file"; then
+    stop "The release notes still have parts marked TO FILL."
+  fi
   got=$(mktemp -d)
-  gh release download "$tag" --pattern SHA256SUMS.txt --dir "$got" 2>/dev/null ||
-    stop "The draft for $tag has no SHA256SUMS.txt."
+  gh release download "$tag" --pattern SHA256SUMS.txt --dir "$got" > /dev/null 2>&1 ||
+    stop "SHA256SUMS.txt could not be fetched from the draft for $tag."
   sum=$(awk '/\.dmg$/ { print $1; exit }' "$got/SHA256SUMS.txt")
+  name=$(awk '/\.dmg$/ { print $2; exit }' "$got/SHA256SUMS.txt")
   [ -n "$sum" ] || stop "The draft's SHA256SUMS.txt names no disk image."
+  # The checksum in the notes must be that of the file people will download.
+  attached=$(gh release view "$tag" --json assets \
+    --jq ".assets[] | select(.name == \"$name\") | .digest") ||
+    stop "$unknown"
+  [ "$attached" = "sha256:$sum" ] ||
+    stop "The disk image on the draft is missing or is not the one SHA256SUMS.txt lists."
   gh release edit "$tag" --notes-file "$(text_with "$sum")"
   echo "The draft for $tag now has the notes from .github/release-notes.md."
   exit 0
 fi
 
-if [ "$draft" = yes ]; then
-  git tag --points-at HEAD | grep -qx "$tag" ||
-    stop "This commit is not tagged $tag; a draft is made only from the tagged commit."
+# Stops unless a draft may be made now: nothing published under this tag,
+# and an earlier draft only where --replace was given.
+may_draft() {
   case "$(released)" in
     published) stop "The release $tag is already published." ;;
+    unknown) stop "$unknown" ;;
     draft)
       [ "$replace" = yes ] ||
         stop "There is already a draft for $tag; add --replace to make it again."
       ;;
   esac
+}
+
+if [ "$draft" = yes ]; then
+  need_gh
+  git tag --points-at HEAD | grep -qx "$tag" ||
+    stop "This commit is not tagged $tag; a draft is made only from the tagged commit."
+  # The tag on GitHub must name this commit too, or the file would be put
+  # under a tag that names other source. An annotated tag lists its commit
+  # on a second line ending in ^{}, which then comes last.
+  there=$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" | awk 'END { print $1 }') ||
+    stop "The tags on GitHub could not be read."
+  [ "$there" = "$(git rev-parse HEAD)" ] ||
+    stop "The tag $tag on GitHub is missing or names another commit; push it first."
+  may_draft
 elif ! git tag --points-at HEAD | grep -qx "$tag"; then
   echo "Rehearsal: this commit is not tagged $tag."
 fi
@@ -126,6 +166,10 @@ report=$(mktemp)
 "$app"/Contents/MacOS/* --tools-report "$report" || true
 node scripts/check-tools-report.mjs "$report"
 
+if [ -n "$(git status --porcelain)" ]; then
+  stop "Testing or building changed files in the repository, so this build is not of the commit."
+fi
+
 rm -rf "$out"
 mkdir -p "$out"
 cp "$dmg" "$out/"
@@ -138,6 +182,9 @@ cat "$out/SHA256SUMS.txt"
 
 if [ "$draft" = no ]; then exit 0; fi
 
+# Asked again, since the build took a while: an earlier draft goes only
+# where --replace was given.
+may_draft
 if [ "$(released)" = draft ]; then
   gh release delete "$tag" --yes
 fi
