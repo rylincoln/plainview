@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::{self, Model, ModelView};
 use crate::store::{Recent, Settings, Store};
-use crate::update::{self, Update};
+use crate::update::{self, Computer, Update};
 
 /// What a command answers: a value, or a message to show.
 pub type Res<T> = Result<T, String>;
@@ -832,18 +832,20 @@ impl Session {
         update::check(repository, current, agent)
     }
 
-    /// [`Session::check_update`], asking at any address.
+    /// [`Session::check_update`], asking at any address and as any kind of
+    /// computer.
     pub fn check_update_at(
         &self,
         api: &str,
         current: &str,
         agent: &str,
         releases: &str,
+        computer: Option<Computer>,
     ) -> Res<Option<Update>> {
         if self.store.settings().check_updates != Some(true) {
             return Ok(None);
         }
-        update::check_at(api, current, agent, releases)
+        update::check_at(api, current, agent, releases, computer)
     }
 
     /// The ffmpeg and ffprobe that would be used now.

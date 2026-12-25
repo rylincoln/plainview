@@ -2,6 +2,8 @@
 //! speech model download this is the only use of the network, and it is made
 //! only when the user has said it may be. The request says nothing about the
 //! user, their computer or their cases; nothing is downloaded or installed.
+//! Which releases have a file for this kind of computer is read from the
+//! answer, not asked for.
 
 use std::time::Duration;
 
@@ -23,6 +25,47 @@ pub struct Update {
     pub url: String,
     /// Whether it was published as a test version (a "pre-release").
     pub test: bool,
+}
+
+/// A kind of computer that installers are made for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Computer {
+    /// A Mac with Apple Silicon.
+    MacArm,
+    /// A Mac with an Intel processor.
+    MacIntel,
+    Windows,
+    Linux,
+}
+
+impl Computer {
+    /// The kind this program was built for, if installers are made for it.
+    pub fn this() -> Option<Computer> {
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            Some(Computer::MacArm)
+        } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+            Some(Computer::MacIntel)
+        } else if cfg!(target_os = "windows") {
+            Some(Computer::Windows)
+        } else if cfg!(target_os = "linux") {
+            Some(Computer::Linux)
+        } else {
+            None
+        }
+    }
+
+    /// Whether a release's file called `file` is an installer for this kind
+    /// of computer, going by how the name ends.
+    pub fn takes(self, file: &str) -> bool {
+        let endings: &[&str] = match self {
+            Computer::MacArm => &["_aarch64.dmg"],
+            Computer::MacIntel => &["_x64.dmg"],
+            Computer::Windows => &["-setup.exe"],
+            Computer::Linux => &[".deb", ".rpm", ".appimage"],
+        };
+        let file = file.to_lowercase();
+        endings.iter().any(|ending| file.ends_with(ending))
+    }
 }
 
 /// The three numbers of a version such as `1.2.3` or `v1.2.3`. One with
@@ -68,7 +111,9 @@ pub fn api_url(repository: &str) -> Option<String> {
 
 /// Asks `api` for the newest releases and answers the highest version among
 /// them if it is newer than `current`, whether it was published as a full
-/// release or as a test version; drafts do not count. `agent` names this
+/// release or as a test version; drafts do not count, and neither does a
+/// release with no file for `computer`, so nobody is sent to a page that has
+/// nothing for them. `agent` names this
 /// program to the server and `releases` is the page a person is sent to. No
 /// release at all is not an error.
 pub fn check_at(
@@ -76,6 +121,7 @@ pub fn check_at(
     current: &str,
     agent: &str,
     releases: &str,
+    computer: Option<Computer>,
 ) -> Result<Option<Update>, String> {
     let config = Agent::config_builder()
         .tls_config(
@@ -118,6 +164,14 @@ pub fn check_at(
     let newest = list
         .iter()
         .filter(|release| !flag(release, "draft"))
+        .filter(|release| {
+            let files = release.get("assets").and_then(|v| v.as_array());
+            let mut names = files
+                .into_iter()
+                .flatten()
+                .filter_map(|file| file.get("name")?.as_str());
+            names.any(|name| computer.is_some_and(|computer| computer.takes(name)))
+        })
         .filter_map(|release| {
             let tag = release.get("tag_name")?.as_str()?;
             Some((numbers(tag)?, tag, flag(release, "prerelease")))
@@ -138,5 +192,5 @@ pub fn check_at(
 pub fn check(repository: &str, current: &str, agent: &str) -> Result<Option<Update>, String> {
     let api = api_url(repository).ok_or("This build does not know where its releases are.")?;
     let releases = format!("{}/releases", repository.trim_end_matches('/'));
-    check_at(&api, current, agent, &releases)
+    check_at(&api, current, agent, &releases, Computer::this())
 }

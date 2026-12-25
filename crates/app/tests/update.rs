@@ -5,7 +5,7 @@ use std::thread;
 
 use plainview_app::session::Session;
 use plainview_app::store::Store;
-use plainview_app::update::{api_url, check_at, newer, Update};
+use plainview_app::update::{api_url, check_at, newer, Computer, Update};
 use tempfile::tempdir;
 
 /// A web server on this computer that gives every request the same answer
@@ -45,8 +45,17 @@ fn serve(status: &str, body: &str) -> Server {
 
 const PAGE: &str = "https://example.invalid/releases";
 
+/// Asks as a Mac with Apple Silicon would.
 fn ask(server: &Server, current: &str) -> Result<Option<Update>, String> {
-    check_at(&server.url, current, "tester/1.0", PAGE)
+    ask_as(server, current, Some(Computer::MacArm))
+}
+
+fn ask_as(
+    server: &Server,
+    current: &str,
+    computer: Option<Computer>,
+) -> Result<Option<Update>, String> {
+    check_at(&server.url, current, "tester/1.0", PAGE, computer)
 }
 
 #[test]
@@ -95,7 +104,8 @@ fn the_place_to_ask_is_worked_out_from_the_repository() {
 fn a_newer_release_is_told_of_and_the_request_says_nothing_else() {
     let server = serve(
         "200 OK",
-        r#"[{"tag_name": "v0.2.0", "html_url": "https://elsewhere.invalid/x"}]"#,
+        r#"[{"tag_name": "v0.2.0", "html_url": "https://elsewhere.invalid/x",
+            "assets": [{"name": "App_0.2.0_aarch64.dmg"}]}]"#,
     );
     let update = ask(&server, "0.1.0").unwrap().unwrap();
     assert_eq!(update.version, "0.2.0");
@@ -118,10 +128,10 @@ fn test_versions_count_and_the_highest_version_is_the_one_offered() {
     let server = serve(
         "200 OK",
         r#"[
-            {"tag_name": "v0.3.0", "draft": true},
-            {"tag_name": "v0.2.1", "prerelease": false},
-            {"tag_name": "v0.2.2", "prerelease": true},
-            {"tag_name": "v0.2.0", "prerelease": true}
+            {"tag_name": "v0.3.0", "draft": true, "assets": [{"name": "App_0.3.0_aarch64.dmg"}]},
+            {"tag_name": "v0.2.1", "prerelease": false, "assets": [{"name": "App_0.2.1_aarch64.dmg"}]},
+            {"tag_name": "v0.2.2", "prerelease": true, "assets": [{"name": "App_0.2.2_aarch64.dmg"}]},
+            {"tag_name": "v0.2.0", "prerelease": true, "assets": [{"name": "App_0.2.0_aarch64.dmg"}]}
         ]"#,
     );
     let update = ask(&server, "0.1.0").unwrap().unwrap();
@@ -134,10 +144,11 @@ fn test_versions_count_and_the_highest_version_is_the_one_offered() {
 #[test]
 fn nothing_newer_and_odd_answers_offer_nothing() {
     for body in [
-        r#"[{"tag_name": "v0.1.0"}]"#,
-        r#"[{"tag_name": "v0.0.9"}, {"tag_name": "v0.1.0"}]"#,
-        r#"[{"tag_name": "v0.2.0-beta"}]"#,
-        r#"[{"tag_name": "v0.2.0", "draft": true}]"#,
+        r#"[{"tag_name": "v0.1.0", "assets": [{"name": "A_aarch64.dmg"}]}]"#,
+        r#"[{"tag_name": "v0.0.9", "assets": [{"name": "A_aarch64.dmg"}]},
+            {"tag_name": "v0.1.0", "assets": [{"name": "A_aarch64.dmg"}]}]"#,
+        r#"[{"tag_name": "v0.2.0-beta", "assets": [{"name": "A_aarch64.dmg"}]}]"#,
+        r#"[{"tag_name": "v0.2.0", "draft": true, "assets": [{"name": "A_aarch64.dmg"}]}]"#,
         r#"[{"tag_name": 7}, {}, 3]"#,
         r#"[]"#,
     ] {
@@ -148,15 +159,33 @@ fn nothing_newer_and_odd_answers_offer_nothing() {
     assert!(ask(&serve("200 OK", "<html>"), "0.1.0").is_err());
     assert!(ask(&serve("200 OK", "{}"), "0.1.0").is_err());
     assert!(ask(&serve("403 Forbidden", "{}"), "0.1.0").is_err());
-    assert!(check_at("http://127.0.0.1:1/latest", "0.1.0", "tester/1.0", PAGE).is_err());
+    assert!(check_at(
+        "http://127.0.0.1:1/latest",
+        "0.1.0",
+        "tester/1.0",
+        PAGE,
+        Some(Computer::MacArm)
+    )
+    .is_err());
 }
 
 #[test]
 fn nothing_is_asked_until_the_user_has_said_yes() {
     let root = tempdir().unwrap();
     let session = Session::new(Store::new(root.path().join("app data")));
-    let server = serve("200 OK", r#"[{"tag_name": "v9.0.0"}]"#);
-    let ask = || session.check_update_at(&server.url, "0.1.0", "tester/1.0", PAGE);
+    let server = serve(
+        "200 OK",
+        r#"[{"tag_name": "v9.0.0", "assets": [{"name": "App_9.0.0_x64-setup.exe"}]}]"#,
+    );
+    let ask = || {
+        session.check_update_at(
+            &server.url,
+            "0.1.0",
+            "tester/1.0",
+            PAGE,
+            Some(Computer::Windows),
+        )
+    };
 
     // Not yet answered.
     assert_eq!(session.settings().check_updates, None);
@@ -173,4 +202,61 @@ fn nothing_is_asked_until_the_user_has_said_yes() {
     assert_eq!(server.requests.lock().unwrap().len(), 1);
     // The other settings are as they were.
     assert_eq!(session.settings().ffmpeg_dir, None);
+}
+
+#[test]
+fn each_computer_takes_only_its_own_files() {
+    use Computer::*;
+    for (computer, yes, no) in [
+        (MacArm, "App_0.3.0_aarch64.dmg", "App_0.3.0_x64.dmg"),
+        (MacIntel, "App_0.3.0_x64.dmg", "App_0.3.0_aarch64.dmg"),
+        (Windows, "App_0.3.0_x64-setup.exe", "App_0.3.0_amd64.deb"),
+        (Linux, "App_0.3.0_amd64.deb", "App_0.3.0_x64-setup.exe"),
+    ] {
+        assert!(computer.takes(yes), "{yes}");
+        assert!(!computer.takes(no), "{no}");
+        assert!(!computer.takes("SHA256SUMS.txt"));
+    }
+    assert!(Linux.takes("App-0.3.0-1.x86_64.rpm"));
+    // A release made by hand may spell its files differently.
+    assert!(Linux.takes("App_0.3.0_amd64.appimage"));
+    assert!(Windows.takes("App_0.3.0_x64-Setup.EXE"));
+}
+
+#[test]
+fn a_release_without_a_file_for_this_computer_is_not_offered() {
+    let server = serve(
+        "200 OK",
+        r#"[
+            {"tag_name": "v0.3.0", "assets": [
+                {"name": "App_0.3.0_aarch64.dmg"}, {"name": "SHA256SUMS.txt"}]},
+            {"tag_name": "v0.2.0", "prerelease": true, "assets": [
+                {"name": "App_0.2.0_aarch64.dmg"}, {"name": "App_0.2.0_x64.dmg"},
+                {"name": "App_0.2.0_x64-setup.exe"}, {"name": "App_0.2.0_amd64.deb"}]}
+        ]"#,
+    );
+    let update = ask_as(&server, "0.2.0", Some(Computer::MacArm));
+    assert_eq!(update.unwrap().unwrap().version, "0.3.0");
+    for other in [Computer::MacIntel, Computer::Windows, Computer::Linux] {
+        assert_eq!(ask_as(&server, "0.2.0", Some(other)), Ok(None), "{other:?}");
+        // An older release that has this computer's file is still offered.
+        let update = ask_as(&server, "0.1.0", Some(other)).unwrap().unwrap();
+        assert_eq!((update.version.as_str(), update.test), ("0.2.0", true));
+    }
+    // A computer no installer is made for is offered nothing.
+    assert_eq!(ask_as(&server, "0.1.0", None), Ok(None));
+}
+
+#[test]
+fn a_release_with_no_files_or_odd_ones_is_never_offered() {
+    for assets in [
+        "",
+        r#", "assets": []"#,
+        r#", "assets": null"#,
+        r#", "assets": "x""#,
+        r#", "assets": [{}, {"name": 7}, {"name": "notes.txt"}]"#,
+    ] {
+        let body = format!(r#"[{{"tag_name": "v0.3.0"{assets}}}]"#);
+        assert_eq!(ask(&serve("200 OK", &body), "0.2.0"), Ok(None), "{assets}");
+    }
 }
