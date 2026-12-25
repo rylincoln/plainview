@@ -454,17 +454,19 @@ fn transcription_stops_when_asked_or_when_the_case_is_closed() {
     let session = &setup.session;
     setup.imported();
 
+    // The work may stop before the model is ever asked to hear anything, and
+    // then nobody is left to be told to go on: that is not a failure.
     let (go, wait) = channel();
     let events = transcribe(session, Some(wait));
     session.stop_transcription();
-    go.send(()).unwrap();
+    let _ = go.send(());
     assert_eq!(speech_end(&events), SpeechEvent::Stopped);
     assert!(session.lines("a").unwrap().is_empty());
 
     let (go, wait) = channel();
     let events = transcribe(session, Some(wait));
     session.close();
-    go.send(()).unwrap();
+    let _ = go.send(());
     assert_eq!(speech_end(&events), SpeechEvent::Stopped);
 }
 
